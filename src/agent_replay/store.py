@@ -548,6 +548,14 @@ class TraceStore:
 
     # ---- DuckDB Analytics Summary ----
 
+    def total_token_counts(self) -> tuple[int, int]:
+        """Exact SQL aggregate over all stored traces without truncation."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COALESCE(SUM(total_tokens_in), 0), COALESCE(SUM(total_tokens_out), 0) FROM traces"
+            ).fetchone()
+        return int(row[0]), int(row[1])
+
     def analytics_summary(self) -> dict[str, Any]:
         """Compute trace metrics via DuckDB (if installed with sqlite extension) or SQLite."""
         try:
@@ -556,7 +564,8 @@ class TraceStore:
             conn = duckdb.connect(":memory:")
             try:
                 conn.execute("LOAD sqlite;")
-                conn.execute(f"ATTACH '{self.db_path}' AS ar (TYPE sqlite, READ_ONLY);")
+                safe_db_path = str(self.db_path).replace("'", "''")
+                conn.execute(f"ATTACH '{safe_db_path}' AS ar (TYPE sqlite, READ_ONLY);")
                 summary = conn.execute(
                     """
                     SELECT

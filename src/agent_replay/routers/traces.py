@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from .._version import __version__
 from ..diagnose import diagnose_trace
 from ..models import ChaosRule, Span, SpanType, Trace, utc_now
 from ..otlp import export_otlp_json, ingest_otlp_json
@@ -72,7 +73,7 @@ def health() -> dict[str, Any]:
     load_env_if_needed()
     return {
         "status": "ok",
-        "version": "4.0.0",
+        "version": __version__,
         "db": os.environ.get("AGENT_REPLAY_DB", DEFAULT_DB_PATH),
         "gemini_configured": bool(os.environ.get("GEMINI_API_KEY")),
     }
@@ -84,12 +85,8 @@ def analytics() -> dict[str, Any]:
     data = store.analytics_summary()
     data["judge_human_agreement"] = store.compute_judge_agreement()
     data["cassette_count"] = len(store.list_cassettes())
-    traces = store.list_traces(limit=500)
-    data["estimated_total_usd"] = estimate_tokens_cost(
-        sum(t.total_tokens_in for t in traces),
-        sum(t.total_tokens_out for t in traces),
-        DEFAULT_MODEL,
-    )
+    tokens_in, tokens_out = store.total_token_counts()
+    data["estimated_total_usd"] = estimate_tokens_cost(tokens_in, tokens_out, DEFAULT_MODEL)
     return data
 
 

@@ -9,10 +9,16 @@ COPY pyproject.toml uv.lock README.md ./
 COPY src ./src
 COPY examples ./examples
 
-RUN uv sync --frozen --no-dev --extra gemini
+RUN uv sync --frozen --no-dev --extra gemini \
+    && useradd --create-home --shell /bin/sh agentreplay \
+    && mkdir -p /data \
+    && chown -R agentreplay:agentreplay /app /data
+
+USER agentreplay
 
 ENV AGENT_REPLAY_DB=/data/traces.db
+ENV PATH="/app/.venv/bin:$PATH"
 VOLUME ["/data"]
 EXPOSE 8000
 
-CMD ["sh", "-c", "uv run --no-sync python examples/seed_demo.py --db \"$AGENT_REPLAY_DB\" && uv run --no-sync agentreplay serve --host 0.0.0.0 --port 8000 --db \"$AGENT_REPLAY_DB\""]
+CMD ["sh", "-c", "python examples/seed_demo.py --db \"$AGENT_REPLAY_DB\" && agentreplay serve --host 0.0.0.0 --port 8000 --db \"$AGENT_REPLAY_DB\""]

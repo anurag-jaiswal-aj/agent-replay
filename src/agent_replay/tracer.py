@@ -177,7 +177,8 @@ def trace_run(
         final_status = "error"
         raise
     finally:
-        store.finalize_trace_rollups(tr.id, final_status, tr.final_output, utc_now())
+        safe_final = scrub_data(tr.final_output) if tr.final_output is not None else None
+        store.finalize_trace_rollups(tr.id, final_status, safe_final, utc_now())
         _current_span_id.reset(span_tok)
         _current_run.reset(run_tok)
 
@@ -256,7 +257,12 @@ def span(
     model: str | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> Iterator[Span]:
-    """Context manager to record a span inside an active `trace_run`."""
+    """Context manager to record a span inside an active `trace_run`.
+
+    Note: Python cannot skip a `with`-block body, so cassette short-circuit replay
+    requires the `@trace` decorator. `span()` still records I/O, token usage, chaos,
+    and SSE `span_start` / `span_end` lifecycle events.
+    """
     run = _current_run.get()
     if not run:
         dummy = Span(trace_id="untracked", name=name, span_type=span_type, input_data=input_data)
@@ -277,7 +283,9 @@ def span(
         metadata=scrub_data(metadata or {}),
     )
     run.store.save_span(sp)
+    run.emit("span_start", {"span_id": sp.id, "seq": sp.seq, "name": sp.name, "span_type": sp.span_type, "model": sp.model})
     tok = _current_span_id.set(sp.id)
+    obj_tok = _current_span_obj.set(sp)
     t0 = time.perf_counter()
     try:
         yield sp
@@ -293,8 +301,26 @@ def span(
         sp.latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         sp.ended_at = utc_now()
         run.store.save_span(sp)
+        run.emit(
+            "span_end",
+            {
+                "span_id": sp.id,
+                "seq": sp.seq,
+                "name": sp.name,
+                "span_type": sp.span_type,
+                "status": sp.status,
+                "latency_ms": sp.latency_ms,
+                "tokens_in": sp.tokens_in,
+                "tokens_out": sp.tokens_out,
+                "model": sp.model,
+                "chaos_applied": sp.chaos_applied,
+                "replayed": False,
+                "error": sp.error,
+            },
+        )
         raise
     finally:
+        _current_span_obj.reset(obj_tok)
         _current_span_id.reset(tok)
 
 
@@ -374,6 +400,23 @@ def trace(
                     sp.latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                     sp.ended_at = utc_now()
                     run.store.save_span(sp)
+                    run.emit(
+                        "span_end",
+                        {
+                            "span_id": sp.id,
+                            "seq": sp.seq,
+                            "name": sp.name,
+                            "span_type": sp.span_type,
+                            "status": sp.status,
+                            "latency_ms": sp.latency_ms,
+                            "tokens_in": sp.tokens_in,
+                            "tokens_out": sp.tokens_out,
+                            "model": sp.model,
+                            "chaos_applied": sp.chaos_applied,
+                            "replayed": bool(sp.replayed_from_span_id),
+                            "error": sp.error,
+                        },
+                    )
                     raise
                 finally:
                     _current_span_obj.reset(obj_tok)
@@ -442,6 +485,23 @@ def trace(
                 sp.latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                 sp.ended_at = utc_now()
                 run.store.save_span(sp)
+                run.emit(
+                    "span_end",
+                    {
+                        "span_id": sp.id,
+                        "seq": sp.seq,
+                        "name": sp.name,
+                        "span_type": sp.span_type,
+                        "status": sp.status,
+                        "latency_ms": sp.latency_ms,
+                        "tokens_in": sp.tokens_in,
+                        "tokens_out": sp.tokens_out,
+                        "model": sp.model,
+                        "chaos_applied": sp.chaos_applied,
+                        "replayed": bool(sp.replayed_from_span_id),
+                        "error": sp.error,
+                    },
+                )
                 raise
             finally:
                 _current_span_obj.reset(obj_tok)

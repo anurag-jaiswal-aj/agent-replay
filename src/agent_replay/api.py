@@ -8,6 +8,7 @@ from typing import AsyncIterator
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from ._version import __version__
 from .routers import cassettes, evals, playground, traces
 from .routers.deps import close_all_stores, load_env_if_needed
 
@@ -30,7 +31,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="AgentReplay API",
-    version="4.0.0",
+    version=__version__,
     description=(
         "Production-hardened AI Agent Flight Recorder, Live Gemini Playground, "
         "Prompt Arena, MCP/HTTP Proxy, OTLP Receiver, Chaos Lab, and Statistical Eval Gate."

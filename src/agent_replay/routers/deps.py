@@ -48,10 +48,33 @@ def close_all_stores() -> None:
         _pool.clear()
 
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def examples_dir() -> Path:
+    """Resolve `examples/` from cwd if present, otherwise relative to the package repo root."""
+    cwd_examples = Path("examples")
+    if cwd_examples.exists():
+        return cwd_examples.resolve()
+    return (REPO_ROOT / "examples").resolve()
+
+
 def resolve_suite_path(raw_path: str | None) -> Path:
-    """Prevent path traversal outside `examples/` or `.agentreplay/`."""
-    target = Path(raw_path or "examples/eval_suite.yaml").resolve()
-    allowed_roots = [Path("examples").resolve(), Path(".agentreplay").resolve()]
+    """Prevent path traversal outside `examples/` or `.agentreplay/` (cwd-independent)."""
+    raw = raw_path or "examples/eval_suite.yaml"
+    candidate = Path(raw)
+    if candidate.is_absolute():
+        target = candidate.resolve()
+    elif (Path.cwd() / candidate).exists() or raw.startswith(".agentreplay"):
+        target = (Path.cwd() / candidate).resolve()
+    else:
+        target = (REPO_ROOT / candidate).resolve()
+    allowed_roots = [
+        (Path.cwd() / "examples").resolve(),
+        (REPO_ROOT / "examples").resolve(),
+        (Path.cwd() / ".agentreplay").resolve(),
+        (REPO_ROOT / ".agentreplay").resolve(),
+    ]
     if not any(target == root or root in target.parents for root in allowed_roots):
         raise HTTPException(status_code=400, detail="Suite path must reside inside examples/ or .agentreplay/")
     if target.suffix.lower() not in (".yaml", ".yml"):

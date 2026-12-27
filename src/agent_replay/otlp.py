@@ -5,9 +5,11 @@ and exports any recorded AgentReplay trace back to OTLP/JSON (`GET /api/traces/{
 """
 from __future__ import annotations
 
+import hashlib
 import time
 from typing import Any
 
+from ._version import __version__
 from .models import Span, SpanType, Trace, TraceDetail, utc_now
 from .scrubber import canonical_hash, scrub_data
 from .store import TraceStore
@@ -75,10 +77,12 @@ def ingest_otlp_json(store: TraceStore, payload: dict[str, Any]) -> list[TraceDe
         store.save_trace(tr)
 
         id_map: dict[str, str] = {}
-        # Pre-allocate IDs so parent references work regardless of span arrival order.
+        # Pre-allocate trace-scoped IDs so parent references resolve regardless of order
+        # and distinct traces sharing an OTel spanId never collide in SQLite.
         for idx, rs in enumerate(raw_spans):
             otel_sid = str(rs.get("spanId") or f"span_{idx}")
-            id_map[otel_sid] = f"sp_{otel_sid[:12]}"
+            scoped = hashlib.sha256(f"{tr.id}:{otel_sid}".encode("utf-8")).hexdigest()[:12]
+            id_map[otel_sid] = f"sp_{scoped}"
 
         raw_spans_sorted = sorted(raw_spans, key=lambda r: int(r.get("startTimeUnixNano") or 0))
         has_err = False
@@ -182,7 +186,7 @@ def export_otlp_json(detail: TraceDetail) -> dict[str, Any]:
                 },
                 "scopeSpans": [
                     {
-                        "scope": {"name": "agent-replay", "version": "1.0.0"},
+                        "scope": {"name": "agent-replay", "version": __version__},
                         "spans": spans_out,
                     }
                 ],

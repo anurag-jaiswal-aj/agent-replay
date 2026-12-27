@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -23,7 +22,7 @@ from ..research_agent import (
     run_research_agent,
 )
 from ..tracer import ReplayContext, trace_run
-from .deps import get_store, load_env_if_needed
+from .deps import examples_dir, get_store, load_env_if_needed
 
 router = APIRouter()
 
@@ -196,27 +195,39 @@ async def playground_live_fork(body: PlaygroundForkRequest) -> dict[str, Any]:
         chaos=injector,
     )
     tags = ["fork", "live-agent", *(["chaos"] if body.chaos_rules else [])]
-    with trace_run(
-        "live_research_agent",
-        store,
-        input_summary=base.trace.input_summary,
-        version_tag=body.version_tag,
-        tags=tags,
-        metadata={"system_prompt": body.system_prompt, "model": body.model, "live_fork": True},
-        parent_trace_id=base.trace.id,
-        fork_from_span_id=body.fork_from_span_id,
-        replay=replay,
-        chaos=injector,
-    ) as tr:
-        tr.final_output = await run_research_agent(
-            base.trace.input_summary,
-            system_prompt=body.system_prompt,
-            model=body.model,
-        )
-    detail = store.get_trace_detail(tr.id)
+    trace_id: str | None = None
+    chaos_err: str | None = None
+    try:
+        with trace_run(
+            "live_research_agent",
+            store,
+            input_summary=base.trace.input_summary,
+            version_tag=body.version_tag,
+            tags=tags,
+            metadata={"system_prompt": body.system_prompt, "model": body.model, "live_fork": True},
+            parent_trace_id=base.trace.id,
+            fork_from_span_id=body.fork_from_span_id,
+            replay=replay,
+            chaos=injector,
+        ) as tr:
+            trace_id = tr.id
+            tr.final_output = await run_research_agent(
+                base.trace.input_summary,
+                system_prompt=body.system_prompt,
+                model=body.model,
+            )
+    except ChaosInjectedError as exc:
+        chaos_err = str(exc)
+    assert trace_id is not None
+    detail = store.get_trace_detail(trace_id)
     assert detail is not None
     diff = diff_traces(store, base.trace.id, detail.trace.id)
-    return {**detail.model_dump(), "cost": estimate_trace_cost(detail), "diff": diff.model_dump()}
+    return {
+        **detail.model_dump(),
+        "cost": estimate_trace_cost(detail),
+        "diff": diff.model_dump(),
+        "chaos_error": chaos_err,
+    }
 
 
 @router.post("/api/playground/arena")
@@ -292,14 +303,15 @@ async def playground_arena(body: PromptArenaRequest) -> dict[str, Any]:
 
 @router.post("/api/demo/run")
 async def run_demo_live(body: DemoRunRequest) -> dict[str, Any]:
-    examples_dir = str(Path("examples").resolve())
-    if examples_dir not in sys.path:
-        sys.path.insert(0, examples_dir)
+    ex_dir = str(examples_dir())
+    if ex_dir not in sys.path:
+        sys.path.insert(0, ex_dir)
     from demo_agent import run_support_agent  # type: ignore[import-not-found]
 
     store = get_store()
     injector = ChaosInjector(body.chaos_rules) if body.chaos_rules else None
     run_tags = list(dict.fromkeys([*body.tags, "live-run", *(["chaos"] if body.chaos_rules else [])]))
+    trace_id: str | None = None
     err_msg: str | None = None
     try:
         with trace_run(
@@ -310,12 +322,11 @@ async def run_demo_live(body: DemoRunRequest) -> dict[str, Any]:
             tags=run_tags,
             chaos=injector,
         ) as tr:
-            tr.final_output = await run_support_agent(body.query, body.customer_id, amount_hint=body.amount_hint)
             trace_id = tr.id
+            tr.final_output = await run_support_agent(body.query, body.customer_id, amount_hint=body.amount_hint)
     except ChaosInjectedError as exc:
         err_msg = str(exc)
-        latest = store.list_traces(limit=1)
-        trace_id = latest[0].id
+    assert trace_id is not None
     detail = store.get_trace_detail(trace_id)
     assert detail is not None
     return {**detail.model_dump(), "chaos_error": err_msg}

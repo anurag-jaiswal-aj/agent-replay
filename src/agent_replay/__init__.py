@@ -1,3 +1,4 @@
+from ._version import __version__
 from .integrations import instrument_httpx_client, wrap_gemini, wrap_openai
 from .models import (
     AssertionResult,
@@ -18,6 +19,7 @@ from .store import TraceStore
 from .tracer import ReplayContext, span, trace, trace_run
 
 __all__ = [
+    "__version__",
     "AssertionResult",
     "ChaosRule",
     "EvalCase",

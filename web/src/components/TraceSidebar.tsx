@@ -49,12 +49,12 @@ export function TraceSidebar({
           placeholder="Filter traces..."
           className="w-full rounded-lg border border-[#252f44] bg-[#090c12] px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
         />
-        <div className="flex flex-wrap gap-1">
+        <div className="flex flex-nowrap gap-1 overflow-x-auto">
           {(["all", "live-agent", "ok", "error", "fork", "chaos"] as FilterChip[]).map((c) => (
             <button
               key={c}
               onClick={() => onChangeChip(c)}
-              className={`rounded-md px-2 py-0.5 text-[10px] font-medium uppercase transition ${
+              className={`shrink-0 rounded-md px-1.5 py-0.5 text-[9.5px] font-medium uppercase transition ${
                 chip === c
                   ? "border border-cyan-500/40 bg-cyan-500/20 text-cyan-200"
                   : "border border-transparent bg-[#141a26] text-slate-400 hover:text-slate-200"

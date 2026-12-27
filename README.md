@@ -1,4 +1,4 @@
-# AgentReplay v4.0
+# AgentReplay v4.1
 
 [![Eval Gate](https://github.com/anurag-jaiswal-aj/agent-replay/actions/workflows/eval-gate.yml/badge.svg)](https://github.com/anurag-jaiswal-aj/agent-replay/actions/workflows/eval-gate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-cyan.svg)](LICENSE)
@@ -80,8 +80,8 @@ uv sync --python 3.13 --extra dev --extra gemini
 cd web && npm install && cd ..
 
 cp .env.example .env   # Optional: add your own GEMINI_API_KEY (free tier)
-uv run pytest -v       # 27 Python tests passing
-(cd web && npm test)   # 7 TypeScript unit tests passing (node --test)
+uv run pytest -v       # 32 Python tests passing
+(cd web && npm run lint && npm test)  # TypeScript check + 7 unit tests (node --test)
 uv run python examples/seed_demo.py
 
 make dev-api           # Terminal 1 -> http://127.0.0.1:8000

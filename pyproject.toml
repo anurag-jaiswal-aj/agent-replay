@@ -1,11 +1,21 @@
 [project]
 name = "agent-replay"
-version = "4.0.0"
+version = "4.1.0"
 description = "Deterministic flight recorder, time-travel fork engine, chaos tester, and 3-tier regression eval platform for AI agents."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "Anurag Jaiswal" }]
+keywords = ["ai-agents", "evals", "observability", "opentelemetry", "mcp", "replay", "chaos-testing", "gemini"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Testing",
+]
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.32.0",
@@ -31,6 +41,11 @@ dev = [
 
 [project.scripts]
 agentreplay = "agent_replay.cli:app"
+
+[project.urls]
+Homepage = "https://github.com/anurag-jaiswal-aj/agent-replay"
+Repository = "https://github.com/anurag-jaiswal-aj/agent-replay"
+Issues = "https://github.com/anurag-jaiswal-aj/agent-replay/issues"
 
 [build-system]
 requires = ["hatchling"]
