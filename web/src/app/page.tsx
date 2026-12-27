@@ -331,8 +331,19 @@ export default function HomePage() {
               <GitFork className="h-4 w-4" />
             </div>
             <div>
-              <h1 className="text-sm font-bold tracking-tight text-white">
-                AgentReplay <span className="ml-1 rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">v1.0</span>
+              <h1 className="flex flex-wrap items-center gap-1.5 text-sm font-bold tracking-tight text-white">
+                <span>AgentReplay</span>
+                <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">v1.0</span>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-medium ${
+                    geminiReady
+                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                      : "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                  }`}
+                >
+                  <span className={`h-1.5 w-1.5 rounded-full ${geminiReady ? "bg-emerald-400" : "bg-amber-400"}`} />
+                  {geminiReady ? "gemini live" : "gemini offline $0"}
+                </span>
               </h1>
               <p className="text-[11px] text-slate-400">OTLP · MCP Proxy · Time-Travel Fork · Chaos Sweep · Eval Gate</p>
             </div>
@@ -346,7 +357,6 @@ export default function HomePage() {
               <Pill label="errors" value={String(analytics.error_traces)} color={analytics.error_traces ? "text-red-300" : "text-slate-200"} />
               <Pill label="avg" value={`${analytics.avg_latency_ms.toFixed(0)}ms`} />
               <Pill label="engine" value={analytics.engine} color="text-emerald-300" />
-              <Pill label="gemini" value={geminiReady ? "live" : "offline $0"} color={geminiReady ? "text-emerald-300" : "text-amber-300"} />
             </div>
           )}
 
