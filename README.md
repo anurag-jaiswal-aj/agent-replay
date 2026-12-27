@@ -12,13 +12,13 @@
 
 ## Screenshots
 
-| Live AI Agent (Real-Time SSE + Prompt Injection Caught) | Prompt & Model Arena (Replay Tools \$0 + A/B Judge) |
+| Telemetry Overview (Latency Timeline, Top Spans & Eval Gate) | Traces Waterfall & Docked Inspector (`35.1s` Bottleneck) |
 |---|---|
-| ![Live AI Agent Playground](https://raw.githubusercontent.com/anurag-jaiswal-aj/agent-replay/main/docs/screenshots/live-playground-sse.png) | ![Prompt and Model Arena](https://raw.githubusercontent.com/anurag-jaiswal-aj/agent-replay/main/docs/screenshots/prompt-arena.png) |
+| ![Telemetry Overview](https://raw.githubusercontent.com/anurag-jaiswal-aj/agent-replay/main/docs/screenshots/overview-telemetry.png) | ![Traces Waterfall and Inspector](https://raw.githubusercontent.com/anurag-jaiswal-aj/agent-replay/main/docs/screenshots/trace-waterfall.png) |
 
-| Visual Diff DAG (Trajectory Edit Distance) | Trace Steps & Pinned Time-Travel Fork |
+| Trajectory Diff DAG (Edit Distance & Chaos Impact) | Live Gemini Playground (SSE Execution Trace) |
 |---|---|
-| ![Visual Diff DAG](https://raw.githubusercontent.com/anurag-jaiswal-aj/agent-replay/main/docs/screenshots/visual-diff-dag.png) | ![Trace Steps and Fork Inspector](https://raw.githubusercontent.com/anurag-jaiswal-aj/agent-replay/main/docs/screenshots/trace-dag-fork.png) |
+| ![Visual Diff DAG](https://raw.githubusercontent.com/anurag-jaiswal-aj/agent-replay/main/docs/screenshots/visual-diff-dag.png) | ![Live Gemini Playground](https://raw.githubusercontent.com/anurag-jaiswal-aj/agent-replay/main/docs/screenshots/playground-workbench.png) |
 
 ---
 
