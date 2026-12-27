@@ -250,9 +250,17 @@ class TraceStore:
         return traces
 
     def find_latest_trace_by_tag(self, tag: str) -> Trace | None:
-        for tr in self.list_traces(tag=tag, limit=200):
-            return tr
-        return None
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT t.* FROM traces t
+                WHERE EXISTS (SELECT 1 FROM json_each(t.tags_json) j WHERE j.value = ?)
+                ORDER BY t.created_at DESC
+                LIMIT 1
+                """,
+                (tag,),
+            ).fetchone()
+        return self._row_to_trace(row) if row else None
 
     def delete_trace(self, trace_id: str) -> bool:
         with self._lock, self._conn:
@@ -262,11 +270,13 @@ class TraceStore:
     # ---- Spans ----
 
     def save_span(self, span: Span) -> Span:
-        # Single DB-write scrubbing boundary covering input, output, error, and metadata (C11 fix).
+        # Single DB-write scrubbing boundary covering name, input, output, error, and metadata.
+        clean_name = scrub_text(span.name) if span.name else ""
         clean_in = scrub_data(span.input_data) if span.input_data is not None else None
         clean_out = scrub_data(span.output_data) if span.output_data is not None else None
         clean_err = scrub_text(span.error) if span.error is not None else None
         clean_meta = scrub_data(span.metadata) if span.metadata else {}
+        span.name = clean_name
         span.input_data = clean_in
         span.output_data = clean_out
         span.error = clean_err
@@ -299,7 +309,7 @@ class TraceStore:
                     span.parent_span_id,
                     span.seq,
                     span.span_type,
-                    span.name,
+                    clean_name,
                     span.args_hash,
                     self._dumps(clean_in) if clean_in is not None else None,
                     self._dumps(clean_out) if clean_out is not None else None,
@@ -318,8 +328,7 @@ class TraceStore:
             )
         return span
 
-    def save_trace_atomic(self, trace: Trace, spans: list[Span]) -> TraceDetail:
-        """Persist a trace and all its spans inside a single SQLite transaction (S7 fix)."""
+    def _prepare_trace_and_spans(self, trace: Trace, spans: list[Span]) -> None:
         trace.input_summary = scrub_text(trace.input_summary) if trace.input_summary else ""
         trace.final_output = scrub_data(trace.final_output) if trace.final_output is not None else None
         trace.metadata = scrub_data(trace.metadata) if trace.metadata else {}
@@ -328,76 +337,91 @@ class TraceStore:
         trace.total_tokens_out = sum(s.tokens_out for s in spans)
         roots = [s for s in spans if s.parent_span_id is None]
         trace.total_latency_ms = round(sum(s.latency_ms for s in roots) if roots else sum(s.latency_ms for s in spans), 2)
-
         for sp in spans:
+            sp.name = scrub_text(sp.name) if sp.name else ""
             sp.input_data = scrub_data(sp.input_data) if sp.input_data is not None else None
             sp.output_data = scrub_data(sp.output_data) if sp.output_data is not None else None
             sp.error = scrub_text(sp.error) if sp.error is not None else None
             sp.metadata = scrub_data(sp.metadata) if sp.metadata else {}
 
-        with self._lock, self._conn:
+    def _insert_trace_and_spans_tx(self, trace: Trace, spans: list[Span]) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO traces (
+                id, agent_name, version_tag, parent_trace_id, fork_from_span_id,
+                status, input_summary, final_output_json, tags_json, metadata_json,
+                total_latency_ms, total_tokens_in, total_tokens_out, span_count,
+                created_at, ended_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                trace.id,
+                trace.agent_name,
+                trace.version_tag,
+                trace.parent_trace_id,
+                trace.fork_from_span_id,
+                trace.status,
+                trace.input_summary,
+                self._dumps(trace.final_output) if trace.final_output is not None else None,
+                self._dumps(trace.tags),
+                self._dumps(trace.metadata),
+                trace.total_latency_ms,
+                trace.total_tokens_in,
+                trace.total_tokens_out,
+                trace.span_count,
+                trace.created_at,
+                trace.ended_at,
+            ),
+        )
+        for sp in spans:
             self._conn.execute(
                 """
-                INSERT INTO traces (
-                    id, agent_name, version_tag, parent_trace_id, fork_from_span_id,
-                    status, input_summary, final_output_json, tags_json, metadata_json,
-                    total_latency_ms, total_tokens_in, total_tokens_out, span_count,
-                    created_at, ended_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO spans (
+                    id, trace_id, parent_span_id, seq, span_type, name, args_hash,
+                    input_json, output_json, error, status, latency_ms,
+                    tokens_in, tokens_out, model, replayed_from_span_id,
+                    chaos_applied_json, metadata_json, started_at, ended_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    trace.id,
-                    trace.agent_name,
-                    trace.version_tag,
-                    trace.parent_trace_id,
-                    trace.fork_from_span_id,
-                    trace.status,
-                    trace.input_summary,
-                    self._dumps(trace.final_output) if trace.final_output is not None else None,
-                    self._dumps(trace.tags),
-                    self._dumps(trace.metadata),
-                    trace.total_latency_ms,
-                    trace.total_tokens_in,
-                    trace.total_tokens_out,
-                    trace.span_count,
-                    trace.created_at,
-                    trace.ended_at,
+                    sp.id,
+                    sp.trace_id,
+                    sp.parent_span_id,
+                    sp.seq,
+                    sp.span_type,
+                    sp.name,
+                    sp.args_hash,
+                    self._dumps(sp.input_data) if sp.input_data is not None else None,
+                    self._dumps(sp.output_data) if sp.output_data is not None else None,
+                    sp.error,
+                    sp.status,
+                    sp.latency_ms,
+                    sp.tokens_in,
+                    sp.tokens_out,
+                    sp.model,
+                    sp.replayed_from_span_id,
+                    self._dumps(sp.chaos_applied),
+                    self._dumps(sp.metadata),
+                    sp.started_at,
+                    sp.ended_at,
                 ),
             )
-            for sp in spans:
-                self._conn.execute(
-                    """
-                    INSERT INTO spans (
-                        id, trace_id, parent_span_id, seq, span_type, name, args_hash,
-                        input_json, output_json, error, status, latency_ms,
-                        tokens_in, tokens_out, model, replayed_from_span_id,
-                        chaos_applied_json, metadata_json, started_at, ended_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        sp.id,
-                        sp.trace_id,
-                        sp.parent_span_id,
-                        sp.seq,
-                        sp.span_type,
-                        sp.name,
-                        sp.args_hash,
-                        self._dumps(sp.input_data) if sp.input_data is not None else None,
-                        self._dumps(sp.output_data) if sp.output_data is not None else None,
-                        sp.error,
-                        sp.status,
-                        sp.latency_ms,
-                        sp.tokens_in,
-                        sp.tokens_out,
-                        sp.model,
-                        sp.replayed_from_span_id,
-                        self._dumps(sp.chaos_applied),
-                        self._dumps(sp.metadata),
-                        sp.started_at,
-                        sp.ended_at,
-                    ),
-                )
+
+    def save_trace_atomic(self, trace: Trace, spans: list[Span]) -> TraceDetail:
+        """Persist a trace and all its spans inside a single SQLite transaction."""
+        self._prepare_trace_and_spans(trace, spans)
+        with self._lock, self._conn:
+            self._insert_trace_and_spans_tx(trace, spans)
         return TraceDetail(trace=trace, spans=spans)
+
+    def save_traces_atomic(self, batch: list[tuple[Trace, list[Span]]]) -> list[TraceDetail]:
+        """Persist multiple traces and all their spans inside ONE SQLite transaction (zero partial traces)."""
+        for tr, spans in batch:
+            self._prepare_trace_and_spans(tr, spans)
+        with self._lock, self._conn:
+            for tr, spans in batch:
+                self._insert_trace_and_spans_tx(tr, spans)
+        return [TraceDetail(trace=tr, spans=spans) for tr, spans in batch]
 
     def _row_to_span(self, row: sqlite3.Row) -> Span:
         return Span(
@@ -642,7 +666,7 @@ class TraceStore:
                     run.judge_human_agreement,
                     1 if run.passed_gate else 0,
                     run.fail_below,
-                    self._dumps([r.model_dump() for r in run.results]),
+                    self._dumps(scrub_data([r.model_dump() for r in run.results])),
                     run.created_at,
                 ),
             )
@@ -701,7 +725,7 @@ class TraceStore:
                     fb.case_id,
                     1 if fb.judge_passed else 0,
                     1 if fb.human_passed else 0,
-                    fb.note,
+                    scrub_text(fb.note),
                     fb.created_at,
                 ),
             )

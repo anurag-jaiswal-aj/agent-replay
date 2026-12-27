@@ -92,7 +92,24 @@ def _output_text(output: Any) -> str:
     return json.dumps(output, ensure_ascii=False, default=str)
 
 
-def evaluate_rule(rule: DeterministicRule, detail: TraceDetail, dag_edit_distance: int | None = None) -> AssertionResult:
+def _iter_string_leaves(value: Any):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _iter_string_leaves(v)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _iter_string_leaves(item)
+
+
+def evaluate_rule(
+    rule: DeterministicRule,
+    detail: TraceDetail,
+    dag_edit_distance: int | None = None,
+    *,
+    baseline_requested: bool = False,
+) -> AssertionResult:
     names = [s.name for s in detail.spans]
     text = _output_text(detail.trace.final_output)
     tokens = detail.trace.total_tokens_in + detail.trace.total_tokens_out
@@ -218,7 +235,7 @@ def evaluate_rule(rule: DeterministicRule, detail: TraceDetail, dag_edit_distanc
         )
 
     if rule.kind == "citation_required":
-        ok = bool(CITATION_PATTERN.search(text))
+        ok = any(CITATION_PATTERN.search(s) for s in _iter_string_leaves(detail.trace.final_output))
         return AssertionResult(
             kind=rule.kind,
             passed=ok,
@@ -230,10 +247,18 @@ def evaluate_rule(rule: DeterministicRule, detail: TraceDetail, dag_edit_distanc
     if rule.kind == "max_dag_edit_distance":
         limit = int(rule.value)
         if dag_edit_distance is None:
+            if baseline_requested:
+                return AssertionResult(
+                    kind=rule.kind,
+                    passed=False,
+                    message="Configured baseline trace not found; cannot compute DAG edit distance",
+                    expected=f"<= {limit}",
+                    actual=None,
+                )
             return AssertionResult(
                 kind=rule.kind,
                 passed=True,
-                message="Skipped (no baseline trace provided)",
+                message="Skipped (no baseline trace configured)",
                 expected=f"<= {limit}",
                 actual=None,
             )
@@ -276,17 +301,34 @@ def evaluate_rule(rule: DeterministicRule, detail: TraceDetail, dag_edit_distanc
                 expected=expected_val,
                 actual=None,
             )
-        actual_vals = [
-            s.input_data.get(arg) if isinstance(s.input_data, dict) else None
-            for s in matching
-        ]
-        ok = all(v == expected_val for v in actual_vals)
+        actual_vals = []
+        ok = True
+        for s in matching:
+            if not isinstance(s.input_data, dict) or arg not in s.input_data:
+                actual_vals.append("<missing>")
+                ok = False
+                continue
+            v = s.input_data[arg]
+            actual_vals.append(v)
+            if type(v) is not type(expected_val) or v != expected_val:
+                ok = False
         return AssertionResult(
             kind=rule.kind,
             passed=ok,
             message=f"Span '{tool}'.{arg} = {actual_vals} (expected {expected_val!r})",
             expected=expected_val,
             actual=actual_vals,
+        )
+
+    if rule.kind == "expected_status":
+        expected_status = str(rule.value)
+        ok = detail.trace.status == expected_status
+        return AssertionResult(
+            kind=rule.kind,
+            passed=ok,
+            message=f"Trace status '{detail.trace.status}' {'==' if ok else '!='} '{expected_status}'",
+            expected=expected_status,
+            actual=detail.trace.status,
         )
 
     return AssertionResult(kind=rule.kind, passed=False, message=f"Unknown rule kind: {rule.kind}")
@@ -482,13 +524,17 @@ def run_eval_suite(
             edit_dist = 0
             traj_score = 1.0
 
-        assertions = [evaluate_rule(r, candidate, edit_dist) for r in case.rules]
+        baseline_requested = bool(case.baseline_trace_id or case.baseline_tag)
+        assertions = [
+            evaluate_rule(r, candidate, edit_dist, baseline_requested=baseline_requested)
+            for r in case.rules
+        ]
         det_score = (
             round(sum(1 for a in assertions if a.passed) / len(assertions), 4) if assertions else 1.0
         )
 
         verdict: JudgeVerdict | None = None
-        if judge_enabled or case.judge_rubric:
+        if judge_enabled:
             verdict = run_judge(
                 store,
                 baseline,
@@ -504,7 +550,11 @@ def run_eval_suite(
         else:
             combined = round(0.70 * det_score + 0.30 * traj_score, 4)
 
-        passed = combined >= threshold and all(a.passed for a in assertions if a.kind != "max_tokens")
+        passed = (
+            combined >= threshold
+            and all(a.passed for a in assertions)
+            and (verdict is None or verdict.passed)
+        )
         results.append(
             EvalCaseResult(
                 case_id=case.id,
@@ -560,7 +610,7 @@ def run_eval_suite_trials(
     use_judge: bool | None = None,
     git_sha: str | None = None,
 ) -> tuple[EvalRun, dict[str, Any]]:
-    """Run an eval suite `trials` times and aggregate mean ± std, pass@1, pass@k, and latency percentiles."""
+    """Re-score stored traces `trials` times (NOTE: does NOT re-execute live agent code)."""
     if trials < 1:
         raise ValueError("trials must be >= 1")
     threshold = fail_below if fail_below is not None else suite.fail_below

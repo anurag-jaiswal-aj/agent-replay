@@ -15,8 +15,6 @@ from typing import Any
 from .exceptions import RecordedException, UnreplayableValueError
 from .scrubber import SENSITIVE_KEY_PATTERN, scrub_text
 
-# Weak references to same-process local classes (e.g. dataclasses defined inside functions)
-# so tests/scripts round-trip faithfully without pickle or memory leaks.
 _LOCAL_TYPES: "weakref.WeakValueDictionary[tuple[str, str], type]" = weakref.WeakValueDictionary()
 
 
@@ -45,6 +43,9 @@ def _resolve_type(module_name: str, qualname: str) -> type | None:
 
 
 def _is_plain_json(value: Any) -> bool:
+    # Enum subclasses (StrEnum, IntEnum) are NOT plain JSON — preserve their Enum class!
+    if isinstance(value, enum.Enum):
+        return False
     if value is None or isinstance(value, (bool, int, float, str)):
         return True
     if type(value) is list:
@@ -65,12 +66,18 @@ def _is_pydantic_model(value: Any) -> bool:
         return False
 
 
+def _bytes_contain_secret(raw: bytes) -> bool:
+    decoded = raw.decode("utf-8", errors="ignore")
+    return bool(decoded) and scrub_text(decoded) != decoded
+
+
 def encode_replay_value(value: Any) -> tuple[Any | None, str | None, bool]:
     """Return `(typed_envelope_or_none, unreplayable_type_or_none, redacted)`.
 
-    Escapes real user dicts containing `"__ar__"`, preserves `Enum`, `init=False`/frozen
-    dataclasses, Pydantic aliases and extra fields, and tracks whether any secret field
-    or string was redacted so strict replay never silently hands back `"[REDACTED]"`.
+    - Preserves `Enum` (including `StrEnum` and `IntEnum`), `init=False`/frozen dataclasses,
+      Pydantic v2 aliases and `model_extra` without re-running transforming validators.
+    - Escapes real user dicts containing `"__ar__"`.
+    - Flags redaction across mixed-key dicts, dataclasses, Pydantic models, and bytes containing secrets.
     """
     if _is_plain_json(value):
         return None, None, False
@@ -83,6 +90,16 @@ def encode_replay_value(value: Any) -> tuple[Any | None, str | None, bool]:
         if depth > 20:
             unreplayable.append("RecursionDepthExceeded")
             return None
+        # Check Enum BEFORE (bool, int, float, str) so StrEnum/IntEnum retain their type!
+        if isinstance(v, enum.Enum):
+            tv = type(v)
+            _register_type(tv)
+            return {
+                "__ar__": "enum",
+                "mod": tv.__module__,
+                "qual": tv.__qualname__,
+                "v": _enc(v.value, depth + 1),
+            }
         if v is None or isinstance(v, (bool, int, float)):
             return v
         if type(v) is str:
@@ -100,6 +117,9 @@ def encode_replay_value(value: Any) -> tuple[Any | None, str | None, bool]:
         if tv is frozenset:
             return {"__ar__": "frozenset", "v": [_enc(x, depth + 1) for x in v]}
         if tv is bytes:
+            if _bytes_contain_secret(v):
+                redacted = True
+                return {"__ar__": "redacted_bytes"}
             return {"__ar__": "bytes", "v": base64.b64encode(v).decode("ascii")}
         if tv is datetime:
             return {"__ar__": "datetime", "v": v.isoformat()}
@@ -107,29 +127,28 @@ def encode_replay_value(value: Any) -> tuple[Any | None, str | None, bool]:
             return {"__ar__": "date", "v": v.isoformat()}
         if tv is decimal.Decimal:
             return {"__ar__": "decimal", "v": str(v)}
-        if isinstance(v, enum.Enum):
-            _register_type(tv)
-            return {
-                "__ar__": "enum",
-                "mod": tv.__module__,
-                "qual": tv.__qualname__,
-                "v": _enc(v.value, depth + 1),
-            }
         if dataclasses.is_dataclass(v) and not isinstance(v, type):
             _register_type(tv)
             dc_fields: dict[str, Any] = {}
+            unset: list[str] = []
             for f in dataclasses.fields(v):
+                if not hasattr(v, f.name):
+                    unset.append(f.name)
+                    continue
                 if SENSITIVE_KEY_PATTERN.search(f.name):
                     redacted = True
                     dc_fields[f.name] = "[REDACTED]"
                 else:
                     dc_fields[f.name] = _enc(getattr(v, f.name), depth + 1)
-            return {
+            env_dc: dict[str, Any] = {
                 "__ar__": "dataclass",
                 "mod": tv.__module__,
                 "qual": tv.__qualname__,
                 "v": dc_fields,
             }
+            if unset:
+                env_dc["unset"] = unset
+            return env_dc
         if _is_pydantic_model(v):
             _register_type(tv)
             pm_fields: dict[str, Any] = {}
@@ -148,15 +167,15 @@ def encode_replay_value(value: Any) -> tuple[Any | None, str | None, bool]:
                         extra_enc[str(k)] = "[REDACTED]"
                     else:
                         extra_enc[str(k)] = _enc(val, depth + 1)
-            env: dict[str, Any] = {
+            env_pm: dict[str, Any] = {
                 "__ar__": "pydantic",
                 "mod": tv.__module__,
                 "qual": tv.__qualname__,
                 "v": pm_fields,
             }
             if extra_enc:
-                env["extra"] = extra_enc
-            return env
+                env_pm["extra"] = extra_enc
+            return env_pm
         if tv is dict:
             if all(type(k) is str for k in v.keys()):
                 inner: dict[str, Any] = {}
@@ -169,16 +188,15 @@ def encode_replay_value(value: Any) -> tuple[Any | None, str | None, bool]:
                 if "__ar__" in v:
                     return {"__ar__": "raw_dict", "v": inner}
                 return inner
-            return {
-                "__ar__": "dict",
-                "v": [
-                    [
-                        _enc(k, depth + 1),
-                        ("[REDACTED]" if SENSITIVE_KEY_PATTERN.search(str(k)) else _enc(val, depth + 1)),
-                    ]
-                    for k, val in v.items()
-                ],
-            }
+            pairs: list[list[Any]] = []
+            for k, val in v.items():
+                ek = _enc(k, depth + 1)
+                if SENSITIVE_KEY_PATTERN.search(str(k)):
+                    redacted = True
+                    pairs.append([ek, "[REDACTED]"])
+                else:
+                    pairs.append([ek, _enc(val, depth + 1)])
+            return {"__ar__": "dict", "v": pairs}
         unreplayable.append(f"{tv.__module__}.{tv.__qualname__}")
         return None
 
@@ -214,6 +232,10 @@ def decode_replay_value(span_name: str, metadata: dict[str, Any], raw_output: An
             return [_dec(x) for x in node]
         if type(node) is dict:
             tag = node.get("__ar__")
+            if tag == "redacted_bytes":
+                raise UnreplayableValueError(
+                    f"Cannot faithfully replay span '{span_name}': recorded bytes contained redacted secret data."
+                )
             if tag == "raw_dict":
                 return {k: _dec(v) for k, v in node["v"].items()}
             if tag == "tuple":
@@ -245,7 +267,6 @@ def decode_replay_value(span_name: str, metadata: dict[str, Any], raw_output: An
                     raise UnreplayableValueError(
                         f"Cannot restore dataclass '{node['mod']}.{node['qual']}' for span '{span_name}'"
                     )
-                # Construct via object.__new__ + object.__setattr__ to handle init=False and frozen fields.
                 obj = object.__new__(cls)
                 for k, v in node["v"].items():
                     object.__setattr__(obj, k, _dec(v))
@@ -256,15 +277,12 @@ def decode_replay_value(span_name: str, metadata: dict[str, Any], raw_output: An
                     raise UnreplayableValueError(
                         f"Cannot restore Pydantic model '{node['mod']}.{node['qual']}' for span '{span_name}'"
                     )
-                field_values = {k: _dec(v) for k, v in node["v"].items()}
-                extra_values = {k: _dec(v) for k, v in (node.get("extra") or {}).items()}
-                if extra_values:
-                    field_values.update(extra_values)
-                try:
-                    return cls.model_validate(field_values, by_name=True)
-                except TypeError:
-                    # Fallback for older Pydantic v2 releases without by_name=True.
-                    return cls.model_construct(_fields_set=set(node["v"].keys()), **field_values)
+                pm_fields = {k: _dec(v) for k, v in node["v"].items()}
+                extra_vals = {k: _dec(v) for k, v in (node.get("extra") or {}).items()}
+                obj = cls.model_construct(_fields_set=set(pm_fields.keys()) | set(extra_vals.keys()), **pm_fields)
+                if extra_vals:
+                    object.__setattr__(obj, "__pydantic_extra__", extra_vals)
+                return obj
             return {k: _dec(v) for k, v in node.items()}
         return node
 
@@ -272,7 +290,7 @@ def decode_replay_value(span_name: str, metadata: dict[str, Any], raw_output: An
 
 
 def encode_exception(exc: BaseException) -> dict[str, Any]:
-    """Encode exception class, args, message (scrubbed), and key attributes faithfully."""
+    """Encode exception class, args, message (scrubbed), OSError fields, and dict/slot attributes."""
     cls = type(exc)
     _register_type(cls)
     safe_msg = scrub_text(str(exc))
@@ -299,26 +317,44 @@ def encode_exception(exc: BaseException) -> dict[str, Any]:
             "pos": exc.pos,
         }
     elif isinstance(exc, OSError):
+        def _enc_fname(fn: Any) -> Any:
+            if fn is None:
+                return None
+            if isinstance(fn, bytes):
+                env_b, _, _ = encode_replay_value(fn)
+                return env_b
+            return scrub_text(str(fn))
+
         info["os_error"] = {
             "errno": exc.errno,
             "strerror": scrub_text(exc.strerror) if exc.strerror is not None else None,
-            "filename": scrub_text(str(exc.filename)) if exc.filename is not None else None,
+            "filename": _enc_fname(exc.filename),
+            "filename2": _enc_fname(getattr(exc, "filename2", None)),
         }
+
+    attrs: dict[str, Any] = {}
     if getattr(exc, "__dict__", None):
-        attrs: dict[str, Any] = {}
         for k, v in exc.__dict__.items():
             if SENSITIVE_KEY_PATTERN.search(str(k)):
                 attrs[k] = "[REDACTED]"
                 continue
             env, bad, _ = encode_replay_value(v)
-            if bad is not None:
-                attrs[k] = scrub_text(str(v))
-            elif env is not None:
-                attrs[k] = env
+            attrs[k] = scrub_text(str(v)) if bad is not None else (env if env is not None else (scrub_text(v) if isinstance(v, str) else v))
+    for base in cls.__mro__:
+        raw_slots = base.__dict__.get("__slots__", ())
+        if isinstance(raw_slots, str):
+            raw_slots = (raw_slots,)
+        for slot in raw_slots:
+            if slot in ("__dict__", "__weakref__") or slot in attrs or not hasattr(exc, slot):
+                continue
+            v = getattr(exc, slot)
+            if SENSITIVE_KEY_PATTERN.search(slot):
+                attrs[slot] = "[REDACTED]"
             else:
-                attrs[k] = scrub_text(v) if isinstance(v, str) else v
-        if attrs:
-            info["attrs"] = attrs
+                env, bad, _ = encode_replay_value(v)
+                attrs[slot] = scrub_text(str(v)) if bad is not None else (env if env is not None else (scrub_text(v) if isinstance(v, str) else v))
+    if attrs:
+        info["attrs"] = attrs
     return info
 
 
@@ -376,15 +412,19 @@ def reconstruct_exception(metadata: dict[str, Any], fallback_error: str) -> Base
             if issubclass(cls, json.JSONDecodeError) and json_info is not None:
                 inst = cls(str(json_info["msg"]), str(json_info["doc"]), int(json_info["pos"]))
             elif issubclass(cls, OSError) and os_info is not None and os_info.get("errno") is not None:
-                if os_info.get("filename") is not None:
-                    inst = cls(os_info["errno"], os_info.get("strerror") or "", os_info["filename"])
+                fn1 = _decode_simple(os_info.get("filename"))
+                fn2 = _decode_simple(os_info.get("filename2"))
+                if fn2 is not None:
+                    inst = cls(os_info["errno"], os_info.get("strerror") or "", fn1, None, fn2)
+                elif fn1 is not None:
+                    inst = cls(os_info["errno"], os_info.get("strerror") or "", fn1)
                 else:
                     inst = cls(os_info["errno"], os_info.get("strerror") or "")
             else:
                 inst = cls(*args)
         except Exception:
             try:
-                inst = BaseException.__new__(cls)
+                inst = cls.__new__(cls)
                 inst.args = args
             except Exception:
                 inst = None

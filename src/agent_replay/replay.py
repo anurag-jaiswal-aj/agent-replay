@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .chaos import ChaosInjector
+from .exceptions import UnreplayableValueError
 from .models import (
     Cassette,
     ChaosRule,
@@ -39,6 +40,25 @@ def levenshtein_distance(seq_a: list[str], seq_b: list[str]) -> int:
             curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
         prev = curr
     return prev[-1]
+
+
+def _cleanup_temp_store(store: TraceStore) -> None:
+    store.close()
+    db = Path(store.db_path)
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            Path(f"{db}{suffix}").unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+def _reject_generator_result(res: Any) -> Any:
+    if inspect.isgenerator(res) or inspect.isasyncgen(res):
+        raise UnreplayableValueError(
+            "replay_trace/areplay_trace received a generator/async-generator callable; "
+            "materialize and return a list/tuple instead."
+        )
+    return res
 
 
 def _run_replay_with_spans(
@@ -81,13 +101,12 @@ def _run_replay_with_spans(
         run_tags.append("chaos")
 
     def _invoke() -> Any:
-        res = agent_fn()
+        res = _reject_generator_result(agent_fn())
         if inspect.isawaitable(res):
             try:
                 asyncio.get_running_loop()
             except RuntimeError:
-                return asyncio.run(res)  # type: ignore[arg-type]
-            # Close the coroutine so Python doesn't emit RuntimeWarning.
+                return _reject_generator_result(asyncio.run(res))  # type: ignore[arg-type]
             if inspect.iscoroutine(res):
                 res.close()
             raise RuntimeError(
@@ -168,8 +187,8 @@ async def areplay_trace(
         replay=replay_ctx,
         chaos=injector,
     ) as tr:
-        res = agent_fn()
-        result = await res if inspect.isawaitable(res) else res
+        res = _reject_generator_result(agent_fn())
+        result = _reject_generator_result(await res if inspect.isawaitable(res) else res)
         tr.final_output = scrub_data(result)
 
     saved = store.get_trace(tr.id)
@@ -256,7 +275,7 @@ def replay_cassette(
             allow_live_fallback=allow_live_fallback,
             fork_from_span_id=fork_from_span_id,
             span_overrides=span_overrides,
-            chaos_rules=chaos_rules or cassette.chaos_rules,
+            chaos_rules=chaos_rules if chaos_rules is not None else cassette.chaos_rules,
             version_tag=version_tag,
             tags=list(dict.fromkeys([*(tags or []), "cassette"])),
             metadata={"cassette_id": cassette.id, "cassette_name": cassette.name},
@@ -264,11 +283,7 @@ def replay_cassette(
         )
     finally:
         if owns_store:
-            active_store.close()
-            try:
-                Path(active_store.db_path).unlink(missing_ok=True)
-            except Exception:
-                pass
+            _cleanup_temp_store(active_store)
 
 
 async def areplay_cassette(
@@ -303,7 +318,8 @@ async def areplay_cassette(
             if not match:
                 raise KeyError(f"Span {fork_from_span_id} not found in cassette {cassette.name}")
             fork_seq = match.seq
-        injector = ChaosInjector(chaos_rules or cassette.chaos_rules or [], seed=seed) if (chaos_rules or cassette.chaos_rules) else None
+        effective_chaos = chaos_rules if chaos_rules is not None else cassette.chaos_rules
+        injector = ChaosInjector(effective_chaos, seed=seed) if effective_chaos else None
         replay_ctx = ReplayContext(
             fixtures=spans,
             mode=mode,
@@ -327,19 +343,15 @@ async def areplay_cassette(
             replay=replay_ctx,
             chaos=injector,
         ) as tr:
-            res = agent_fn()
-            result = await res if inspect.isawaitable(res) else res
+            res = _reject_generator_result(agent_fn())
+            result = _reject_generator_result(await res if inspect.isawaitable(res) else res)
             tr.final_output = scrub_data(result)
         saved = active_store.get_trace(tr.id)
         assert saved is not None
         return saved, result
     finally:
         if owns_store:
-            active_store.close()
-            try:
-                Path(active_store.db_path).unlink(missing_ok=True)
-            except Exception:
-                pass
+            _cleanup_temp_store(active_store)
 
 
 def fork_trace_snapshot(
@@ -432,7 +444,7 @@ def fork_trace_snapshot(
             seq=src.seq,
             span_type=src.span_type,
             name=src.name,
-            args_hash=canonical_hash(src.name, src.input_data),
+            args_hash=src.args_hash,
             input_data=copy.deepcopy(src.input_data),
             output_data=scrub_data(out_val) if out_val is not None else None,
             error=err_val,

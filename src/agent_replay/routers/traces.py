@@ -95,7 +95,7 @@ def ingest_otlp(payload: dict[str, Any]) -> dict[str, Any]:
     """Standard OpenTelemetry OTLP/JSON trace receiver (`ExportTraceServiceRequest`)."""
     try:
         details = ingest_otlp_json(get_store(), payload)
-    except (ValueError, TypeError, KeyError) as exc:
+    except (ValueError, TypeError, KeyError, OverflowError) as exc:
         raise HTTPException(status_code=400, detail=f"Invalid OTLP payload: {exc}")
     return {
         "partialSuccess": {},

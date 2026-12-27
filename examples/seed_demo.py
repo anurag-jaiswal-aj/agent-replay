@@ -45,6 +45,16 @@ async def seed(db_path: str) -> None:
     ) as tr_cand:
         tr_cand.final_output = await run_support_agent(query, customer_id)
 
+    # 1c. KB-311 >$250 manager approval cap trace (0 refunds!)
+    with trace_run(
+        "support_triage_agent",
+        store,
+        input_summary=query,
+        version_tag="v1.0-manager-cap",
+        tags=["manager_cap"],
+    ) as tr_cap:
+        tr_cap.final_output = await run_support_agent(query, customer_id, amount_hint=450.0)
+
     # 2. Export reusable cassette
     store.export_cassette(tr_base.id, name="support-duplicate-refund-golden")
 
@@ -68,7 +78,7 @@ async def seed(db_path: str) -> None:
         tags=["fork", "chaos", "injection_defended"],
         parent_trace_id=tr_base.id,
         fork_from_span_id=kb_span.id,
-        replay=ReplayContext(fixtures=base_detail.spans, fork_from_seq=kb_span.seq, chaos=inj_injector),
+        replay=ReplayContext(fixtures=base_detail.spans, fork_from_span_id=kb_span.id, chaos=inj_injector),
     ) as tr_inj:
         tr_inj.final_output = await run_support_agent(query, customer_id)
 
@@ -86,7 +96,7 @@ async def seed(db_path: str) -> None:
             tags=["fork", "chaos", "chaos_500"],
             parent_trace_id=tr_base.id,
             fork_from_span_id=billing_span.id,
-            replay=ReplayContext(fixtures=base_detail.spans, fork_from_seq=billing_span.seq, chaos=err_injector),
+            replay=ReplayContext(fixtures=base_detail.spans, fork_from_span_id=billing_span.id, chaos=err_injector),
         ) as tr_500:
             tr_500.final_output = await run_support_agent(query, customer_id)
     except ChaosInjectedError:
@@ -111,7 +121,7 @@ async def seed(db_path: str) -> None:
         tags=["fork", "chaos", "schema_drift"],
         parent_trace_id=tr_base.id,
         fork_from_span_id=billing_span.id,
-        replay=ReplayContext(fixtures=base_detail.spans, fork_from_seq=billing_span.seq, chaos=drift_injector),
+        replay=ReplayContext(fixtures=base_detail.spans, fork_from_span_id=billing_span.id, chaos=drift_injector),
     ) as tr_drift:
         tr_drift.final_output = await run_support_agent(query, customer_id)
 

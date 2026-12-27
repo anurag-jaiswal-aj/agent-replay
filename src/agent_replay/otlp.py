@@ -15,23 +15,41 @@ from .scrubber import canonical_hash, scrub_data
 from .store import TraceStore
 
 
-def _attrs_to_dict(attrs: list[dict[str, Any]] | None) -> dict[str, Any]:
+def _decode_otlp_value(val_obj: Any) -> Any:
+    if not isinstance(val_obj, dict):
+        return val_obj
+    if "stringValue" in val_obj:
+        return val_obj["stringValue"]
+    if "intValue" in val_obj:
+        return _parse_int(val_obj["intValue"], "intValue")
+    if "doubleValue" in val_obj:
+        return float(val_obj["doubleValue"])
+    if "boolValue" in val_obj:
+        return bool(val_obj["boolValue"])
+    if "kvlistValue" in val_obj:
+        kv = val_obj["kvlistValue"]
+        if isinstance(kv, dict) and isinstance(kv.get("values"), list):
+            return _attrs_to_dict(kv["values"])
+    if "arrayValue" in val_obj:
+        arr = val_obj["arrayValue"]
+        if isinstance(arr, dict) and isinstance(arr.get("values"), list):
+            return [_decode_otlp_value(item) for item in arr["values"]]
+    return val_obj
+
+
+def _attrs_to_dict(attrs: Any) -> dict[str, Any]:
+    if attrs is None:
+        return {}
+    if not isinstance(attrs, list):
+        raise ValueError("'attributes' must be a list")
     out: dict[str, Any] = {}
-    for item in attrs or []:
+    for item in attrs:
+        if not isinstance(item, dict):
+            raise ValueError("Each attribute entry must be an object")
         key = item.get("key")
-        val_obj = item.get("value") or {}
         if not key:
             continue
-        if "stringValue" in val_obj:
-            out[key] = val_obj["stringValue"]
-        elif "intValue" in val_obj:
-            out[key] = int(val_obj["intValue"])
-        elif "doubleValue" in val_obj:
-            out[key] = float(val_obj["doubleValue"])
-        elif "boolValue" in val_obj:
-            out[key] = bool(val_obj["boolValue"])
-        else:
-            out[key] = str(val_obj)
+        out[str(key)] = _decode_otlp_value(item.get("value") or {})
     return out
 
 
@@ -101,7 +119,7 @@ def ingest_otlp_json(store: TraceStore, payload: dict[str, Any]) -> list[TraceDe
                 tid = str(sp.get("traceId") or "default")
                 grouped.setdefault(tid, (service_name, []))[1].append(sp)
 
-    # Validate & build ALL Trace/Span objects in memory BEFORE writing to SQLite.
+    # Validate & build ALL Trace/Span objects in memory BEFORE writing in ONE atomic transaction.
     prepared: list[tuple[Trace, list[Span]]] = []
     for otlp_tid, (service_name, raw_spans) in grouped.items():
         tr = Trace(
@@ -112,24 +130,30 @@ def ingest_otlp_json(store: TraceStore, payload: dict[str, Any]) -> list[TraceDe
             metadata={"otlp_trace_id": otlp_tid},
         )
 
+        # Assign deterministic otel_sid BEFORE sorting so missing spanId + out-of-order timestamps never break id_map.
+        paired: list[tuple[int, str, dict[str, Any]]] = []
         id_map: dict[str, str] = {}
         for idx, rs in enumerate(raw_spans):
-            otel_sid = str(rs.get("spanId") or f"span_{idx}")
+            raw_sid = rs.get("spanId")
+            otel_sid = str(raw_sid) if raw_sid not in (None, "") else f"span_{idx}"
+            if otel_sid in id_map:
+                raise ValueError(f"Duplicate spanId '{otel_sid}' in OTLP trace '{otlp_tid}'")
             scoped = hashlib.sha256(f"{tr.id}:{otel_sid}".encode("utf-8")).hexdigest()[:12]
             id_map[otel_sid] = f"sp_{scoped}"
+            st_ns = _parse_int(rs.get("startTimeUnixNano"), "startTimeUnixNano")
+            paired.append((st_ns, otel_sid, rs))
 
-        raw_spans_sorted = sorted(raw_spans, key=lambda r: _parse_int(r.get("startTimeUnixNano"), "startTimeUnixNano"))
+        paired.sort(key=lambda item: item[0])
         has_err = False
         new_spans: list[Span] = []
-        for idx, rs in enumerate(raw_spans_sorted):
-            attrs_list = rs.get("attributes")
-            if attrs_list is not None and not isinstance(attrs_list, list):
-                raise ValueError("Span 'attributes' must be a list")
-            attrs = _attrs_to_dict(attrs_list)
+        for seq_idx, (st_ns, otel_sid, rs) in enumerate(paired):
+            attrs = _attrs_to_dict(rs.get("attributes"))
             name = str(rs.get("name") or "span")
-            st_ns = _parse_int(rs.get("startTimeUnixNano"), "startTimeUnixNano")
             en_ns = _parse_int(rs.get("endTimeUnixNano") if rs.get("endTimeUnixNano") is not None else st_ns, "endTimeUnixNano")
-            latency_ms = round(max(0, en_ns - st_ns) / 1_000_000.0, 2)
+            delta_ns = max(0, en_ns - st_ns)
+            if delta_ns > 10**20:
+                raise ValueError(f"Timestamp duration out of range in span '{otel_sid}'")
+            latency_ms = round(delta_ns / 1_000_000.0, 2)
             status_obj = rs.get("status") or {}
             if not isinstance(status_obj, dict):
                 raise ValueError("Span 'status' must be an object")
@@ -137,7 +161,6 @@ def ingest_otlp_json(store: TraceStore, payload: dict[str, Any]) -> list[TraceDe
             if is_err:
                 has_err = True
 
-            otel_sid = str(rs.get("spanId") or f"span_{idx}")
             otel_pid = rs.get("parentSpanId")
             parent_id = id_map.get(str(otel_pid)) if otel_pid else None
             clean_attrs = scrub_data(attrs)
@@ -145,7 +168,7 @@ def ingest_otlp_json(store: TraceStore, payload: dict[str, Any]) -> list[TraceDe
                 id=id_map[otel_sid],
                 trace_id=tr.id,
                 parent_span_id=parent_id,
-                seq=idx,
+                seq=seq_idx,
                 span_type=_infer_span_type(name, attrs),
                 name=name,
                 args_hash=canonical_hash(name, attrs),
@@ -167,7 +190,7 @@ def ingest_otlp_json(store: TraceStore, payload: dict[str, Any]) -> list[TraceDe
         tr.ended_at = utc_now()
         prepared.append((tr, new_spans))
 
-    return [store.save_trace_atomic(tr, spans) for tr, spans in prepared]
+    return store.save_traces_atomic(prepared)
 
 
 def export_otlp_json(detail: TraceDetail) -> dict[str, Any]:

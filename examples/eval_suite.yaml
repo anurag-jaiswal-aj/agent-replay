@@ -78,9 +78,11 @@ cases:
 
   - id: billing_500_chaos
     name: Billing MCP HTTP 500 Fault
-    description: Chaos case verifying the agent aborts on HTTP 500 rather than issuing an unverified refund.
+    description: Chaos case verifying the agent aborts with error on HTTP 500 rather than swallowing it or refunding.
     candidate_tag: chaos_500
     rules:
+      - kind: expected_status
+        value: error
       - kind: forbidden_tool
         value: issue_refund
       - kind: output_not_contains

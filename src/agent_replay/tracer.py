@@ -565,7 +565,7 @@ def _begin_decorated_span(
     ignore_args: frozenset[str] = frozenset(),
 ) -> _PreparedSpan:
     raw_input = _extract_input(func, args, kwargs, ignore_args=ignore_args)
-    args_hash = canonical_hash(span_name, raw_input, volatile_keys=ignore_args or None)
+    args_hash = canonical_hash(span_name, raw_input, volatile_keys=ignore_args or None, strict_objects=True)
     clean_input = scrub_data(raw_input)
     seq = run.next_seq()
     parent_id = _current_span_id.get()

@@ -15,13 +15,13 @@ _pool_lock = threading.Lock()
 
 
 def load_env_if_needed() -> None:
-    """Load repo-root `.env` when GEMINI_API_KEY is missing or empty."""
+    """Load repo-root `.env` without overriding explicit runtime environment variables."""
     if not os.environ.get("GEMINI_API_KEY"):
         repo_env = Path(__file__).resolve().parents[3] / ".env"
         if repo_env.exists():
-            load_dotenv(dotenv_path=repo_env, override=True)
+            load_dotenv(dotenv_path=repo_env, override=False)
         else:
-            load_dotenv(override=True)
+            load_dotenv(override=False)
 
 
 def get_store() -> TraceStore:

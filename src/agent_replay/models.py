@@ -162,6 +162,7 @@ class DeterministicRule(BaseModel):
         "max_dag_edit_distance",
         "tool_call_count",
         "tool_arg_equals",
+        "expected_status",
     ]
     value: Any = None
     description: str = ""

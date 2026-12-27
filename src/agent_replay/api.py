@@ -2,20 +2,20 @@
 from __future__ import annotations
 
 import hmac
+import json
 import os
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
 
 from ._version import __version__
 from .routers import cassettes, evals, playground, traces
 from .routers.deps import close_all_stores, load_env_if_needed
 
 DEFAULT_CORS_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"]
-DEFAULT_ALLOWED_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1", "testserver"}
+DEFAULT_ALLOWED_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1"}
 DEFAULT_MAX_BODY_BYTES = 5 * 1024 * 1024
 
 
@@ -28,9 +28,12 @@ def _cors_origins() -> list[str]:
 
 def _allowed_hosts() -> set[str]:
     raw = os.environ.get("AGENT_REPLAY_ALLOWED_HOSTS", "")
-    if not raw.strip():
-        return set(DEFAULT_ALLOWED_HOSTS)
-    return {h.strip().lower() for h in raw.split(",") if h.strip() and h.strip() != "*"}
+    if raw.strip():
+        return {h.strip().lower() for h in raw.split(",") if h.strip() and h.strip() != "*"}
+    hosts = set(DEFAULT_ALLOWED_HOSTS)
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        hosts.add("testserver")
+    return hosts
 
 
 def _max_body_bytes() -> int:
@@ -44,12 +47,119 @@ def _max_body_bytes() -> int:
 
 def _extract_hostname(host_header: str) -> str:
     h = host_header.strip().lower()
+    if not h:
+        return ""
     if h.startswith("["):
         end = h.find("]")
         return h[: end + 1] if end != -1 else h
     if h.count(":") == 1:
-        return h.split(":", 1)[0]
+        return h.split(":", 1)[0].strip()
     return h
+
+
+def _header_value(headers: list[tuple[bytes, bytes]], name: bytes) -> str:
+    for k, v in headers:
+        if k.lower() == name:
+            return v.decode("latin-1")
+    return ""
+
+
+async def _send_json_error(send: Any, status: int, detail: str) -> None:
+    payload = json.dumps({"detail": detail}).encode("utf-8")
+    await send(
+        {
+            "type": "http.response.start",
+            "status": status,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(payload)).encode("ascii")),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": payload})
+
+
+class _PayloadTooLargeError(Exception):
+    pass
+
+
+class SecurityGuardMiddleware:
+    """Pure ASGI guard: Host allowlist (incl. empty Host), pre-body token auth, streaming byte cap."""
+
+    def __init__(self, app: Any, *, exempt_paths: set[str] | None = None) -> None:
+        self.app = app
+        self.exempt_paths = exempt_paths if exempt_paths is not None else {"/api/health"}
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        method = str(scope.get("method", "GET")).upper()
+        path = str(scope.get("path", ""))
+        headers: list[tuple[bytes, bytes]] = list(scope.get("headers") or [])
+        expected = os.environ.get("AGENT_REPLAY_API_TOKEN", "")
+
+        # 1. Mitigate DNS rebinding when running without a token — reject EMPTY Host too!
+        if not expected:
+            hostname = _extract_hostname(_header_value(headers, b"host"))
+            if not hostname or hostname not in _allowed_hosts():
+                await _send_json_error(send, 400, f"Invalid or missing Host header: {hostname!r}")
+                return
+
+        # 2. Authenticate BEFORE reading ANY request body bytes (prevents pre-auth OOM DoS).
+        if expected and method != "OPTIONS" and path not in self.exempt_paths:
+            auth = _header_value(headers, b"authorization")
+            bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+            provided = bearer or _header_value(headers, b"x-api-key").strip()
+            if not provided or not hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
+                await _send_json_error(send, 401, "Missing or invalid API token")
+                return
+
+        # 3. Validate Content-Length and enforce a streaming byte cap without buffering unbounded RAM.
+        if method in ("POST", "PUT", "PATCH"):
+            max_bytes = _max_body_bytes()
+            cl_raw = _header_value(headers, b"content-length").strip()
+            if cl_raw:
+                if not cl_raw.isdigit():
+                    await _send_json_error(send, 400, f"Invalid Content-Length header: {cl_raw!r}")
+                    return
+                if int(cl_raw) > max_bytes:
+                    await _send_json_error(send, 413, f"Request body exceeds {max_bytes} bytes")
+                    return
+
+            # Pre-read strictly up to max_bytes + 1 chunk-by-chunk (handles chunked & spoofed Content-Length).
+            chunks: list[dict[str, Any]] = []
+            seen_bytes = 0
+            while True:
+                msg = await receive()
+                if msg.get("type") != "http.request":
+                    chunks.append(msg)
+                    break
+                body_part = msg.get("body", b"") or b""
+                seen_bytes += len(body_part)
+                if seen_bytes > max_bytes:
+                    await _send_json_error(send, 413, f"Request body exceeds {max_bytes} bytes")
+                    return
+                chunks.append(msg)
+                if not msg.get("more_body", False):
+                    break
+
+            idx = 0
+
+            async def replay_receive() -> dict[str, Any]:
+                nonlocal idx
+                if idx < len(chunks):
+                    item = chunks[idx]
+                    idx += 1
+                    return item
+                # Delegate to the real receive channel so StreamingResponse/SSE does not see a fake disconnect!
+                return await receive()
+
+            await self.app(scope, replay_receive, send)
+            return
+
+        await self.app(scope, receive, send)
 
 
 @asynccontextmanager
@@ -69,47 +179,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-
-@app.middleware("http")
-async def security_guard_middleware(request: Request, call_next):
-    """Enforce Host allowlist (when unauthenticated), API token auth (M1/M2), and body limit (S7/S8)."""
-    expected = os.environ.get("AGENT_REPLAY_API_TOKEN", "")
-
-    # 1. Mitigate localhost DNS rebinding when running without an API token (S8).
-    if not expected:
-        host_hdr = request.headers.get("host", "")
-        hostname = _extract_hostname(host_hdr)
-        allowed = _allowed_hosts()
-        if hostname and hostname not in allowed:
-            return JSONResponse(status_code=400, content={"detail": f"Invalid Host header: {hostname}"})
-
-    # 2. Enforce payload size limit on mutating requests (S7).
-    if request.method in ("POST", "PUT", "PATCH"):
-        max_bytes = _max_body_bytes()
-        cl = request.headers.get("content-length")
-        if cl and cl.isdigit() and int(cl) > max_bytes:
-            return JSONResponse(status_code=413, content={"detail": f"Request body exceeds {max_bytes} bytes"})
-        if not cl:
-            # Handle chunked uploads without Content-Length safely.
-            body = await request.body()
-            if len(body) > max_bytes:
-                return JSONResponse(status_code=413, content={"detail": f"Request body exceeds {max_bytes} bytes"})
-
-    # 3. Require Bearer or X-API-Key token on EVERY route except OPTIONS and /api/health (M1/M2).
-    # Includes /docs, /redoc, and /openapi.json.
-    if request.method == "OPTIONS" or request.url.path == "/api/health":
-        return await call_next(request)
-
-    if expected:
-        auth = request.headers.get("authorization", "")
-        bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
-        provided = bearer or request.headers.get("x-api-key", "").strip()
-        if not provided or not hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
-            return JSONResponse(status_code=401, content={"detail": "Missing or invalid API token"})
-
-    return await call_next(request)
-
-
+app.add_middleware(SecurityGuardMiddleware, exempt_paths={"/api/health"})
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import inspect
+import json
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -14,7 +15,7 @@ from .exceptions import UnreplayableValueError
 from .models import Span, utc_now
 from .scrubber import canonical_hash, scrub_data, scrub_text, scrub_with_flag
 from .serde import encode_exception, reconstruct_exception
-from .tracer import _current_call_path, get_active_run, record_llm_usage
+from .tracer import _current_call_path, _current_span_id, get_active_run
 
 
 def _apply_chaos_or_save(
@@ -24,7 +25,9 @@ def _apply_chaos_or_save(
     t0: float,
     *,
     is_replay: bool = False,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], bool]:
+    """Apply chaos rules if configured, scrub & persist span. Returns `(final_payload, chaos_mutated)`."""
+    mutated = False
     if run.chaos:
         c_out = run.chaos.apply(sp.name, sp.span_type, out_payload)
         sp.chaos_applied = list(c_out.faults_applied)
@@ -36,8 +39,10 @@ def _apply_chaos_or_save(
             sp.ended_at = utc_now()
             run.store.save_span(sp)
             raise ChaosInjectedError(c_out.raise_error)
-        if c_out.has_override and isinstance(c_out.override_output, dict):
-            out_payload = c_out.override_output
+        if c_out.has_override:
+            mutated = True
+            if isinstance(c_out.override_output, dict):
+                out_payload = c_out.override_output
     clean_out, did_redact = scrub_with_flag(out_payload)
     if did_redact and not is_replay:
         sp.metadata["redacted_output"] = True
@@ -46,10 +51,9 @@ def _apply_chaos_or_save(
     sp.latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     sp.metadata["end_offset_ns"] = run.offset_ns()
     sp.ended_at = utc_now()
+    # Save directly on this span (do NOT call record_llm_usage onto parent span to avoid double-counting).
     run.store.save_span(sp)
-    if not is_replay:
-        record_llm_usage(sp.tokens_in, sp.tokens_out, sp.model)
-    return out_payload
+    return out_payload, mutated
 
 
 def _record_adapter_error(run: Any, sp: Span, exc: BaseException, t0: float) -> None:
@@ -62,17 +66,25 @@ def _record_adapter_error(run: Any, sp: Span, exc: BaseException, t0: float) -> 
     run.store.save_span(sp)
 
 
-def _begin_llm_span(run: Any, span_name: str, model: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> tuple[Span, str, Span | None, float]:
-    # Hash ALL raw args/kwargs before scrubbing so temperature/system config/tools always affect identity (C3).
+def _begin_llm_span(
+    run: Any,
+    span_name: str,
+    model: str,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> tuple[Span, str, Span | None, float]:
+    # Hash ALL raw args/kwargs before scrubbing so temperature/system config/tools always affect identity.
     raw_input = {"args": list(args), "kwargs": dict(kwargs)}
     args_hash = canonical_hash(span_name, raw_input)
     clean_input = scrub_data(raw_input)
     seq = run.next_seq()
+    parent_id = _current_span_id.get()
     parent_path = _current_call_path.get()
     call_path = run.next_call_path(parent_path, span_name)
 
     sp = Span(
         trace_id=run.trace.id,
+        parent_span_id=parent_id,
         seq=seq,
         span_type="llm",
         name=span_name,
@@ -120,6 +132,95 @@ def _check_redacted_replay(run: Any, sp: Span, replayed: Span) -> None:
         if run.replay is not None:
             run.replay.record_error(msg)
         raise UnreplayableValueError(msg)
+
+
+def _serialize_gemini_gen_response(resp: Any) -> dict[str, Any]:
+    fcs_out: list[dict[str, Any]] = []
+    for fc in getattr(resp, "function_calls", None) or []:
+        raw_args = getattr(fc, "args", None)
+        fcs_out.append(
+            {
+                "id": getattr(fc, "id", None),
+                "name": getattr(fc, "name", None),
+                "args": dict(raw_args) if isinstance(raw_args, dict) else raw_args,
+            }
+        )
+    cands_out: list[dict[str, Any]] = []
+    for cand in getattr(resp, "candidates", None) or []:
+        content = getattr(cand, "content", None)
+        parts_out: list[dict[str, Any]] = []
+        for part in getattr(content, "parts", None) or []:
+            p_fc = getattr(part, "function_call", None)
+            parts_out.append(
+                {
+                    "text": getattr(part, "text", None),
+                    "function_call": (
+                        {
+                            "id": getattr(p_fc, "id", None),
+                            "name": getattr(p_fc, "name", None),
+                            "args": dict(getattr(p_fc, "args", {}) or {}) if isinstance(getattr(p_fc, "args", None), dict) else getattr(p_fc, "args", None),
+                        }
+                        if p_fc is not None
+                        else None
+                    ),
+                }
+            )
+        cands_out.append(
+            {
+                "finish_reason": getattr(cand, "finish_reason", None),
+                "content": {"role": getattr(content, "role", "model"), "parts": parts_out} if content is not None else None,
+            }
+        )
+    payload: dict[str, Any] = {"text": getattr(resp, "text", None)}
+    if fcs_out:
+        payload["function_calls"] = fcs_out
+    if cands_out:
+        payload["candidates"] = cands_out
+    return payload
+
+
+def _reconstruct_gemini_gen_response(data: dict[str, Any], tokens_in: int, tokens_out: int) -> Any:
+    fcs = [
+        SimpleNamespace(id=fc.get("id"), name=fc.get("name"), args=fc.get("args"))
+        for fc in (data.get("function_calls") or [])
+    ] or None
+    cands = None
+    if data.get("candidates"):
+        cands = []
+        for c in data["candidates"]:
+            cont = c.get("content")
+            parts = None
+            if isinstance(cont, dict):
+                parts = [
+                    SimpleNamespace(
+                        text=p.get("text"),
+                        function_call=(
+                            SimpleNamespace(
+                                id=p["function_call"].get("id"),
+                                name=p["function_call"].get("name"),
+                                args=p["function_call"].get("args"),
+                            )
+                            if isinstance(p.get("function_call"), dict)
+                            else None
+                        ),
+                    )
+                    for p in (cont.get("parts") or [])
+                ]
+            cands.append(
+                SimpleNamespace(
+                    finish_reason=c.get("finish_reason"),
+                    content=SimpleNamespace(role=cont.get("role", "model"), parts=parts) if isinstance(cont, dict) else None,
+                )
+            )
+    return SimpleNamespace(
+        text=data.get("text", ""),
+        function_calls=fcs,
+        candidates=cands,
+        usage_metadata=SimpleNamespace(
+            prompt_token_count=tokens_in,
+            candidates_token_count=tokens_out,
+        ),
+    )
 
 
 def _serialize_openai_response(resp: Any) -> dict[str, Any]:
@@ -247,38 +348,41 @@ def _extract_gemini_interaction_usage(resp: Any) -> tuple[int, int]:
 
 
 class _InteractionsProxy:
-    def __init__(self, real_interactions: Any) -> None:
+    def __init__(self, real_interactions: Any, *, force_async: bool = False) -> None:
         self._real = real_interactions
+        self._force_async = force_async
+
+    def _build_replay(self, run: Any, sp: Span, replayed: Span, t0: float) -> Any:
+        _finish_replay_error_if_any(run, sp, replayed, t0)
+        _check_redacted_replay(run, sp, replayed)
+        sp.replayed_from_span_id = replayed.id
+        sp.tokens_in = replayed.tokens_in
+        sp.tokens_out = replayed.tokens_out
+        data = replayed.output_data if isinstance(replayed.output_data, dict) else {"output_text": str(replayed.output_data or "")}
+        out, _ = _apply_chaos_or_save(run, sp, data, t0, is_replay=True)
+        return SimpleNamespace(
+            output_text=out.get("output_text", ""),
+            usage={"input_tokens": sp.tokens_in, "output_tokens": sp.tokens_out},
+        )
 
     def create(self, *args: Any, **kwargs: Any) -> Any:
+        if self._force_async or inspect.iscoroutinefunction(self._real.create):
+            return self._create_async(*args, **kwargs)
         run = get_active_run()
         if not run:
             return self._real.create(*args, **kwargs)
         model = str(kwargs.get("model") or "gemini")
         sp, _mode, replayed, t0 = _begin_llm_span(run, "gemini.interactions.create", model, args, kwargs)
-
         if replayed is not None:
-            _finish_replay_error_if_any(run, sp, replayed, t0)
-            _check_redacted_replay(run, sp, replayed)
-            sp.replayed_from_span_id = replayed.id
-            sp.tokens_in = replayed.tokens_in
-            sp.tokens_out = replayed.tokens_out
-            data = replayed.output_data if isinstance(replayed.output_data, dict) else {"output_text": str(replayed.output_data or "")}
-            out = _apply_chaos_or_save(run, sp, data, t0, is_replay=True)
-            return SimpleNamespace(
-                output_text=out.get("output_text", ""),
-                usage={"input_tokens": sp.tokens_in, "output_tokens": sp.tokens_out},
-            )
-
-        if inspect.iscoroutinefunction(self._real.create):
-            return self._create_async(run, sp, t0, args, kwargs)
-
+            return self._build_replay(run, sp, replayed, t0)
         try:
             resp = self._real.create(*args, **kwargs)
             if inspect.isawaitable(resp):
                 return self._finish_awaitable(run, sp, t0, resp)
             sp.tokens_in, sp.tokens_out = _extract_gemini_interaction_usage(resp)
-            _apply_chaos_or_save(run, sp, {"output_text": getattr(resp, "output_text", None)}, t0)
+            out, mutated = _apply_chaos_or_save(run, sp, {"output_text": getattr(resp, "output_text", None)}, t0)
+            if mutated:
+                return SimpleNamespace(output_text=out.get("output_text", ""), usage={"input_tokens": sp.tokens_in, "output_tokens": sp.tokens_out})
             return resp
         except ChaosInjectedError:
             raise
@@ -286,11 +390,20 @@ class _InteractionsProxy:
             _record_adapter_error(run, sp, exc, t0)
             raise
 
-    async def _create_async(self, run: Any, sp: Span, t0: float, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    async def _create_async(self, *args: Any, **kwargs: Any) -> Any:
+        run = get_active_run()
+        if not run:
+            return await self._real.create(*args, **kwargs)
+        model = str(kwargs.get("model") or "gemini")
+        sp, _mode, replayed, t0 = _begin_llm_span(run, "gemini.interactions.create", model, args, kwargs)
+        if replayed is not None:
+            return self._build_replay(run, sp, replayed, t0)
         try:
             resp = await self._real.create(*args, **kwargs)
             sp.tokens_in, sp.tokens_out = _extract_gemini_interaction_usage(resp)
-            _apply_chaos_or_save(run, sp, {"output_text": getattr(resp, "output_text", None)}, t0)
+            out, mutated = _apply_chaos_or_save(run, sp, {"output_text": getattr(resp, "output_text", None)}, t0)
+            if mutated:
+                return SimpleNamespace(output_text=out.get("output_text", ""), usage={"input_tokens": sp.tokens_in, "output_tokens": sp.tokens_out})
             return resp
         except ChaosInjectedError:
             raise
@@ -302,84 +415,9 @@ class _InteractionsProxy:
         try:
             resp = await awaitable
             sp.tokens_in, sp.tokens_out = _extract_gemini_interaction_usage(resp)
-            _apply_chaos_or_save(run, sp, {"output_text": getattr(resp, "output_text", None)}, t0)
-            return resp
-        except ChaosInjectedError:
-            raise
-        except Exception as exc:
-            _record_adapter_error(run, sp, exc, t0)
-            raise
-
-
-class _GeminiModelsProxy:
-    def __init__(self, real_models: Any) -> None:
-        self._real = real_models
-
-    def generate_content(self, *args: Any, **kwargs: Any) -> Any:
-        run = get_active_run()
-        if not run:
-            return self._real.generate_content(*args, **kwargs)
-        model = str(kwargs.get("model") or "gemini")
-        sp, _mode, replayed, t0 = _begin_llm_span(run, "gemini.models.generate_content", model, args, kwargs)
-
-        if replayed is not None:
-            _finish_replay_error_if_any(run, sp, replayed, t0)
-            _check_redacted_replay(run, sp, replayed)
-            sp.replayed_from_span_id = replayed.id
-            sp.tokens_in = replayed.tokens_in
-            sp.tokens_out = replayed.tokens_out
-            data = replayed.output_data if isinstance(replayed.output_data, dict) else {"text": str(replayed.output_data or "")}
-            out = _apply_chaos_or_save(run, sp, data, t0, is_replay=True)
-            return SimpleNamespace(
-                text=out.get("text", ""),
-                usage_metadata=SimpleNamespace(
-                    prompt_token_count=sp.tokens_in,
-                    candidates_token_count=sp.tokens_out,
-                ),
-            )
-
-        if inspect.iscoroutinefunction(self._real.generate_content):
-            return self._generate_async(run, sp, t0, args, kwargs)
-
-        try:
-            resp = self._real.generate_content(*args, **kwargs)
-            if inspect.isawaitable(resp):
-                return self._finish_awaitable(run, sp, t0, resp)
-            um = getattr(resp, "usage_metadata", None)
-            if um is not None:
-                sp.tokens_in = int(getattr(um, "prompt_token_count", 0) or 0)
-                sp.tokens_out = int(getattr(um, "candidates_token_count", 0) or 0)
-            _apply_chaos_or_save(run, sp, {"text": getattr(resp, "text", None)}, t0)
-            return resp
-        except ChaosInjectedError:
-            raise
-        except Exception as exc:
-            _record_adapter_error(run, sp, exc, t0)
-            raise
-
-    async def _generate_async(self, run: Any, sp: Span, t0: float, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
-        try:
-            resp = await self._real.generate_content(*args, **kwargs)
-            um = getattr(resp, "usage_metadata", None)
-            if um is not None:
-                sp.tokens_in = int(getattr(um, "prompt_token_count", 0) or 0)
-                sp.tokens_out = int(getattr(um, "candidates_token_count", 0) or 0)
-            _apply_chaos_or_save(run, sp, {"text": getattr(resp, "text", None)}, t0)
-            return resp
-        except ChaosInjectedError:
-            raise
-        except Exception as exc:
-            _record_adapter_error(run, sp, exc, t0)
-            raise
-
-    async def _finish_awaitable(self, run: Any, sp: Span, t0: float, awaitable: Any) -> Any:
-        try:
-            resp = await awaitable
-            um = getattr(resp, "usage_metadata", None)
-            if um is not None:
-                sp.tokens_in = int(getattr(um, "prompt_token_count", 0) or 0)
-                sp.tokens_out = int(getattr(um, "candidates_token_count", 0) or 0)
-            _apply_chaos_or_save(run, sp, {"text": getattr(resp, "text", None)}, t0)
+            out, mutated = _apply_chaos_or_save(run, sp, {"output_text": getattr(resp, "output_text", None)}, t0)
+            if mutated:
+                return SimpleNamespace(output_text=out.get("output_text", ""), usage={"input_tokens": sp.tokens_in, "output_tokens": sp.tokens_out})
             return resp
         except ChaosInjectedError:
             raise
@@ -391,8 +429,107 @@ class _GeminiModelsProxy:
         return getattr(self._real, name)
 
 
+class _GeminiModelsProxy:
+    def __init__(self, real_models: Any, *, force_async: bool = False) -> None:
+        self._real = real_models
+        self._force_async = force_async
+
+    def _build_replay(self, run: Any, sp: Span, replayed: Span, t0: float) -> Any:
+        _finish_replay_error_if_any(run, sp, replayed, t0)
+        _check_redacted_replay(run, sp, replayed)
+        sp.replayed_from_span_id = replayed.id
+        sp.tokens_in = replayed.tokens_in
+        sp.tokens_out = replayed.tokens_out
+        data = replayed.output_data if isinstance(replayed.output_data, dict) else {"text": str(replayed.output_data or "")}
+        out, _ = _apply_chaos_or_save(run, sp, data, t0, is_replay=True)
+        return _reconstruct_gemini_gen_response(out, sp.tokens_in, sp.tokens_out)
+
+    def generate_content(self, *args: Any, **kwargs: Any) -> Any:
+        if self._force_async or inspect.iscoroutinefunction(self._real.generate_content):
+            return self._generate_async(*args, **kwargs)
+        run = get_active_run()
+        if not run:
+            return self._real.generate_content(*args, **kwargs)
+        model = str(kwargs.get("model") or "gemini")
+        sp, _mode, replayed, t0 = _begin_llm_span(run, "gemini.models.generate_content", model, args, kwargs)
+        if replayed is not None:
+            return self._build_replay(run, sp, replayed, t0)
+        try:
+            resp = self._real.generate_content(*args, **kwargs)
+            if inspect.isawaitable(resp):
+                return self._finish_awaitable(run, sp, t0, resp)
+            um = getattr(resp, "usage_metadata", None)
+            if um is not None:
+                sp.tokens_in = int(getattr(um, "prompt_token_count", 0) or 0)
+                sp.tokens_out = int(getattr(um, "candidates_token_count", 0) or 0)
+            payload = _serialize_gemini_gen_response(resp)
+            out, mutated = _apply_chaos_or_save(run, sp, payload, t0)
+            return _reconstruct_gemini_gen_response(out, sp.tokens_in, sp.tokens_out) if mutated else resp
+        except ChaosInjectedError:
+            raise
+        except Exception as exc:
+            _record_adapter_error(run, sp, exc, t0)
+            raise
+
+    async def _generate_async(self, *args: Any, **kwargs: Any) -> Any:
+        run = get_active_run()
+        if not run:
+            return await self._real.generate_content(*args, **kwargs)
+        model = str(kwargs.get("model") or "gemini")
+        sp, _mode, replayed, t0 = _begin_llm_span(run, "gemini.models.generate_content", model, args, kwargs)
+        if replayed is not None:
+            return self._build_replay(run, sp, replayed, t0)
+        try:
+            resp = await self._real.generate_content(*args, **kwargs)
+            um = getattr(resp, "usage_metadata", None)
+            if um is not None:
+                sp.tokens_in = int(getattr(um, "prompt_token_count", 0) or 0)
+                sp.tokens_out = int(getattr(um, "candidates_token_count", 0) or 0)
+            payload = _serialize_gemini_gen_response(resp)
+            out, mutated = _apply_chaos_or_save(run, sp, payload, t0)
+            return _reconstruct_gemini_gen_response(out, sp.tokens_in, sp.tokens_out) if mutated else resp
+        except ChaosInjectedError:
+            raise
+        except Exception as exc:
+            _record_adapter_error(run, sp, exc, t0)
+            raise
+
+    async def _finish_awaitable(self, run: Any, sp: Span, t0: float, awaitable: Any) -> Any:
+        try:
+            resp = await awaitable
+            um = getattr(resp, "usage_metadata", None)
+            if um is not None:
+                sp.tokens_in = int(getattr(um, "prompt_token_count", 0) or 0)
+                sp.tokens_out = int(getattr(um, "candidates_token_count", 0) or 0)
+            payload = _serialize_gemini_gen_response(resp)
+            out, mutated = _apply_chaos_or_save(run, sp, payload, t0)
+            return _reconstruct_gemini_gen_response(out, sp.tokens_in, sp.tokens_out) if mutated else resp
+        except ChaosInjectedError:
+            raise
+        except Exception as exc:
+            _record_adapter_error(run, sp, exc, t0)
+            raise
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+
+class _GeminiAioProxy:
+    """Wrap `google.genai.Client.aio` async namespace so strict replay intercepts `client.aio.*`."""
+
+    def __init__(self, real_aio: Any) -> None:
+        self._real = real_aio
+        if hasattr(real_aio, "interactions"):
+            self.interactions = _InteractionsProxy(real_aio.interactions, force_async=True)
+        if hasattr(real_aio, "models"):
+            self.models = _GeminiModelsProxy(real_aio.models, force_async=True)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+
 class WrappedGeminiClient:
-    """Instrument `google.genai.Client` (`interactions.create` + classic `models.generate_content`)."""
+    """Instrument `google.genai.Client` (`interactions`, `models`, and async `aio`)."""
 
     def __init__(self, client: Any) -> None:
         self._client = client
@@ -400,6 +537,8 @@ class WrappedGeminiClient:
             self.interactions = _InteractionsProxy(client.interactions)
         if hasattr(client, "models"):
             self.models = _GeminiModelsProxy(client.models)
+        if hasattr(client, "aio"):
+            self.aio = _GeminiAioProxy(client.aio)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._client, name)
@@ -416,7 +555,7 @@ class _OpenAIChatCompletionsProxy:
         sp.tokens_in = replayed.tokens_in
         sp.tokens_out = replayed.tokens_out
         data = replayed.output_data if isinstance(replayed.output_data, dict) else {"content": str(replayed.output_data or "")}
-        out = _apply_chaos_or_save(run, sp, data, t0, is_replay=True)
+        out, _ = _apply_chaos_or_save(run, sp, data, t0, is_replay=True)
         return _reconstruct_openai_response(out, sp.tokens_in, sp.tokens_out)
 
     def create(self, *args: Any, **kwargs: Any) -> Any:
@@ -436,8 +575,8 @@ class _OpenAIChatCompletionsProxy:
             payload = _serialize_openai_response(resp)
             sp.tokens_in = payload["usage"]["prompt_tokens"]
             sp.tokens_out = payload["usage"]["completion_tokens"]
-            _apply_chaos_or_save(run, sp, payload, t0)
-            return resp
+            out, mutated = _apply_chaos_or_save(run, sp, payload, t0)
+            return _reconstruct_openai_response(out, sp.tokens_in, sp.tokens_out) if mutated else resp
         except ChaosInjectedError:
             raise
         except Exception as exc:
@@ -457,8 +596,8 @@ class _OpenAIChatCompletionsProxy:
             payload = _serialize_openai_response(resp)
             sp.tokens_in = payload["usage"]["prompt_tokens"]
             sp.tokens_out = payload["usage"]["completion_tokens"]
-            _apply_chaos_or_save(run, sp, payload, t0)
-            return resp
+            out, mutated = _apply_chaos_or_save(run, sp, payload, t0)
+            return _reconstruct_openai_response(out, sp.tokens_in, sp.tokens_out) if mutated else resp
         except ChaosInjectedError:
             raise
         except Exception as exc:
@@ -471,8 +610,8 @@ class _OpenAIChatCompletionsProxy:
             payload = _serialize_openai_response(resp)
             sp.tokens_in = payload["usage"]["prompt_tokens"]
             sp.tokens_out = payload["usage"]["completion_tokens"]
-            _apply_chaos_or_save(run, sp, payload, t0)
-            return resp
+            out, mutated = _apply_chaos_or_save(run, sp, payload, t0)
+            return _reconstruct_openai_response(out, sp.tokens_in, sp.tokens_out) if mutated else resp
         except ChaosInjectedError:
             raise
         except Exception as exc:
@@ -509,8 +648,7 @@ def wrap_openai(client: Any) -> WrappedOpenAIClient:
     return WrappedOpenAIClient(client)
 
 
-def _prepare_httpx_span(run: Any, request: httpx.Request) -> tuple[Span, str, Span | None, float]:
-    body_bytes = request.content if request.content else b""
+def _prepare_httpx_span(run: Any, request: httpx.Request, body_bytes: bytes) -> tuple[Span, str, Span | None, float]:
     headers_dict = {k.lower(): v for k, v in request.headers.items()}
     span_name = f"http:{request.method} {request.url.path}"
     raw_input = {
@@ -529,10 +667,12 @@ def _prepare_httpx_span(run: Any, request: httpx.Request) -> tuple[Span, str, Sp
         }
     )
     seq = run.next_seq()
+    parent_id = _current_span_id.get()
     parent_path = _current_call_path.get()
     call_path = run.next_call_path(parent_path, span_name)
     sp = Span(
         trace_id=run.trace.id,
+        parent_span_id=parent_id,
         seq=seq,
         span_type="tool",
         name=span_name,
@@ -550,13 +690,37 @@ def _prepare_httpx_span(run: Any, request: httpx.Request) -> tuple[Span, str, Sp
 
 
 def _reconstruct_httpx_response(run: Any, sp: Span, replayed: Span, request: httpx.Request, t0: float) -> httpx.Response:
-    _finish_replay_error_if_any(run, sp, replayed, t0)
+    # Only re-raise if a transport exception or chaos fault was recorded — NEVER for normal HTTP 4xx/5xx!
+    if replayed.metadata.get("recorded_exception") or replayed.chaos_applied:
+        _finish_replay_error_if_any(run, sp, replayed, t0)
     _check_redacted_replay(run, sp, replayed)
     data = replayed.output_data if isinstance(replayed.output_data, dict) else {}
     status_code = int(data.get("status_code", 200))
-    headers = data.get("headers") or {}
+    raw_headers = data.get("headers_list") or data.get("headers") or []
+    headers: httpx.Headers | list[tuple[str, str]]
+    if isinstance(raw_headers, list):
+        headers = [(str(k), str(v)) for k, v in raw_headers]
+    elif isinstance(raw_headers, dict):
+        headers = [(str(k), str(v)) for k, v in raw_headers.items()]
+    else:
+        headers = []
     content_b64 = data.get("content_b64")
-    content = base64.b64decode(content_b64.encode("ascii")) if isinstance(content_b64, str) else b""
+    content = base64.b64decode(content_b64.encode("ascii")) if isinstance(content_b64, str) and content_b64 else b""
+
+    if run.chaos:
+        c_out = run.chaos.apply(sp.name, "tool", {"status_code": status_code, "content": content.decode("utf-8", errors="replace")})
+        sp.chaos_applied = list(c_out.faults_applied)
+        if c_out.raise_error:
+            sp.error = scrub_text(c_out.raise_error)
+            sp.status = "error"
+            sp.latency_ms = round(c_out.extra_latency_ms + (time.perf_counter() - t0) * 1000.0, 2)
+            sp.metadata["end_offset_ns"] = run.offset_ns()
+            sp.ended_at = utc_now()
+            run.store.save_span(sp)
+            raise ChaosInjectedError(c_out.raise_error)
+        if c_out.has_override:
+            content = json.dumps(c_out.override_output).encode("utf-8")
+
     sp.replayed_from_span_id = replayed.id
     sp.output_data = data
     sp.status = "error" if status_code >= 400 else "ok"
@@ -568,28 +732,68 @@ def _reconstruct_httpx_response(run: Any, sp: Span, replayed: Span, request: htt
     return httpx.Response(status_code=status_code, headers=headers, content=content, request=request)
 
 
-def _save_httpx_response(run: Any, sp: Span, response: httpx.Response, content: bytes, t0: float) -> None:
-    safe_headers = {
-        k: v
-        for k, v in response.headers.items()
-        if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")
-    }
-    headers_clean, hdr_redacted = scrub_with_flag(safe_headers)
+def _response_body_contains_secret(content: bytes) -> bool:
+    if not content:
+        return False
     body_text = content.decode("utf-8", errors="replace")
-    _, body_redacted = scrub_with_flag(body_text)
+    if scrub_with_flag(body_text)[1]:
+        return True
+    try:
+        parsed = json.loads(body_text)
+    except Exception:
+        return False
+    return scrub_with_flag(parsed)[1]
+
+
+def _save_httpx_response(run: Any, sp: Span, response: httpx.Response, content: bytes, t0: float) -> httpx.Response:
+    safe_headers = [
+        (k, v)
+        for k, v in response.headers.multi_items()
+        if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")
+    ]
+    cleaned_headers: list[list[str]] = []
+    hdr_redacted = False
+    for k, v in safe_headers:
+        sv, did = scrub_with_flag({k: v})
+        if did:
+            hdr_redacted = True
+        cleaned_headers.append([k, str(sv[k])])
+
+    body_redacted = _response_body_contains_secret(content)
     if hdr_redacted or body_redacted:
         sp.metadata["redacted_output"] = True
+
     sp.status = "error" if response.status_code >= 400 else "ok"
     sp.error = f"HTTP {response.status_code}" if response.status_code >= 400 else None
     sp.output_data = {
         "status_code": response.status_code,
-        "headers": headers_clean,
+        "headers_list": cleaned_headers,
+        "headers": {k: v for k, v in cleaned_headers},
         "content_b64": base64.b64encode(content).decode("ascii") if not body_redacted else "",
     }
     sp.latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     sp.metadata["end_offset_ns"] = run.offset_ns()
     sp.ended_at = utc_now()
     run.store.save_span(sp)
+    return response
+
+
+def _check_httpx_pre_chaos(run: Any, sp: Span, t0: float) -> None:
+    if not run.chaos:
+        return
+    matched = run.chaos.next_match(sp.name, "tool")
+    for rule in matched:
+        if rule.fault in ("http_500", "timeout"):
+            err_msg = rule.params.get("message", f"Chaos {rule.fault} on {sp.name}")
+            ms = float(rule.params.get("timeout_ms", 1200)) if rule.fault == "timeout" else 0.0
+            sp.chaos_applied = [rule.fault]
+            sp.error = scrub_text(err_msg)
+            sp.status = "error"
+            sp.latency_ms = round(ms + (time.perf_counter() - t0) * 1000.0, 2)
+            sp.metadata["end_offset_ns"] = run.offset_ns()
+            sp.ended_at = utc_now()
+            run.store.save_span(sp)
+            raise ChaosInjectedError(err_msg)
 
 
 class _ReplayHTTPTransport(httpx.BaseTransport):
@@ -600,14 +804,17 @@ class _ReplayHTTPTransport(httpx.BaseTransport):
         run = get_active_run()
         if not run:
             return self._inner.handle_request(request)
-        sp, _mode, replayed, t0 = _prepare_httpx_span(run, request)
+        body_bytes = request.read()
+        sp, _mode, replayed, t0 = _prepare_httpx_span(run, request, body_bytes)
         if replayed is not None:
             return _reconstruct_httpx_response(run, sp, replayed, request, t0)
+        _check_httpx_pre_chaos(run, sp, t0)
         try:
             response = self._inner.handle_request(request)
             content = response.read()
-            _save_httpx_response(run, sp, response, content, t0)
-            return response
+            return _save_httpx_response(run, sp, response, content, t0)
+        except ChaosInjectedError:
+            raise
         except Exception as exc:
             _record_adapter_error(run, sp, exc, t0)
             raise
@@ -624,14 +831,17 @@ class _AsyncReplayHTTPTransport(httpx.AsyncBaseTransport):
         run = get_active_run()
         if not run:
             return await self._inner.handle_async_request(request)
-        sp, _mode, replayed, t0 = _prepare_httpx_span(run, request)
+        body_bytes = await request.aread()
+        sp, _mode, replayed, t0 = _prepare_httpx_span(run, request, body_bytes)
         if replayed is not None:
             return _reconstruct_httpx_response(run, sp, replayed, request, t0)
+        _check_httpx_pre_chaos(run, sp, t0)
         try:
             response = await self._inner.handle_async_request(request)
             content = await response.aread()
-            _save_httpx_response(run, sp, response, content, t0)
-            return response
+            return _save_httpx_response(run, sp, response, content, t0)
+        except ChaosInjectedError:
+            raise
         except Exception as exc:
             _record_adapter_error(run, sp, exc, t0)
             raise
@@ -641,15 +851,17 @@ class _AsyncReplayHTTPTransport(httpx.AsyncBaseTransport):
 
 
 def instrument_httpx_client(client: httpx.Client | httpx.AsyncClient) -> httpx.Client | httpx.AsyncClient:
-    """Wrap an `httpx.Client` or `httpx.AsyncClient` transport for strict replay interception (C5 fix).
-
-    During strict replay, matching requests return the recorded `httpx.Response` without
-    touching the network, and misses raise `ReplayMissError` before sending any request.
-    """
+    """Wrap `httpx.Client`/`AsyncClient` default transport AND mounted transports for strict replay."""
     if isinstance(client, httpx.AsyncClient):
         if not isinstance(client._transport, _AsyncReplayHTTPTransport):
             client._transport = _AsyncReplayHTTPTransport(client._transport)
+        for pattern, tr in list(getattr(client, "_mounts", {}).items()):
+            if tr is not None and not isinstance(tr, _AsyncReplayHTTPTransport):
+                client._mounts[pattern] = _AsyncReplayHTTPTransport(tr)
         return client
     if not isinstance(client._transport, _ReplayHTTPTransport):
         client._transport = _ReplayHTTPTransport(client._transport)
+    for pattern, tr in list(getattr(client, "_mounts", {}).items()):
+        if tr is not None and not isinstance(tr, _ReplayHTTPTransport):
+            client._mounts[pattern] = _ReplayHTTPTransport(tr)
     return client
