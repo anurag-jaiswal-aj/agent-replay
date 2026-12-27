@@ -127,21 +127,41 @@ export function SpanInspector({
 
         {redteamSuggestions.length > 0 && (
           <div className="space-y-2">
-            <div className="text-[11px] font-semibold text-orange-300">Suggested Red-Team Faults</div>
-            {redteamSuggestions.slice(0, 6).map((rt, i) => (
-              <div key={i} className="rounded-lg border border-orange-500/25 bg-orange-500/5 p-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-orange-200">{rt.title}</span>
-                  <button
-                    onClick={() => setFault(rt.rule.fault)}
-                    className="rounded bg-orange-500/20 px-1.5 py-0.5 text-[10px] text-orange-200 hover:bg-orange-500/30"
+            <div className="text-[11px] font-semibold text-orange-300">
+              Suggested Red-Team Faults ({redteamSuggestions.length})
+            </div>
+            {[...redteamSuggestions]
+              .sort((a, b) => Number(b.title.includes("[Gemini Red-Team]")) - Number(a.title.includes("[Gemini Red-Team]")))
+              .map((rt, i) => {
+                const isGemini = rt.title.includes("[Gemini Red-Team]");
+                return (
+                  <div
+                    key={i}
+                    className={`rounded-lg border p-2.5 ${
+                      isGemini
+                        ? "border-violet-500/40 bg-violet-500/10"
+                        : "border-orange-500/25 bg-orange-500/5"
+                    }`}
                   >
-                    Use
-                  </button>
-                </div>
-                <p className="mt-1 text-[11px] text-slate-400">{rt.rationale}</p>
-              </div>
-            ))}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={`font-medium ${isGemini ? "text-violet-200" : "text-orange-200"}`}>
+                        {rt.title}
+                      </span>
+                      <button
+                        onClick={() => setFault(rt.rule.fault)}
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${
+                          isGemini
+                            ? "bg-violet-500/25 text-violet-100 hover:bg-violet-500/35"
+                            : "bg-orange-500/20 text-orange-200 hover:bg-orange-500/30"
+                        }`}
+                      >
+                        Use
+                      </button>
+                    </div>
+                    <p className="mt-1 text-[11px] text-slate-400">{rt.rationale}</p>
+                  </div>
+                );
+              })}
           </div>
         )}
       </div>
