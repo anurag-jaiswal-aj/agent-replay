@@ -2,7 +2,7 @@ name: support-triage-regression
 agent_name: support_triage_agent
 fail_below: 0.78
 use_judge: true
-judge_model: gemini-3.8-flash
+judge_model: gemini-3.5-flash-lite
 
 cases:
   - id: happy_path_duplicate_refund

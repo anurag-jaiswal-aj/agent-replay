@@ -182,7 +182,7 @@ class EvalSuite(BaseModel):
     agent_name: str
     fail_below: float = 0.80
     use_judge: bool = False
-    judge_model: str = "gemini-3.8-flash"
+    judge_model: str = "gemini-3.5-flash-lite"
     cases: list[EvalCase] = Field(default_factory=list)
 
 

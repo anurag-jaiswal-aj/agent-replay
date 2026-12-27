@@ -10,7 +10,8 @@ from dotenv import load_dotenv
 from rich.console import Console
 from rich.table import Table
 
-load_dotenv(override=False)
+_repo_env = Path(__file__).resolve().parents[2] / ".env"
+load_dotenv(dotenv_path=_repo_env if _repo_env.exists() else None, override=False)
 
 from .evals import load_suite_yaml, render_eval_markdown, run_eval_suite
 from .models import ChaosRule

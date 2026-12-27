@@ -19,7 +19,7 @@ class _RedTeamPlanSchema(BaseModel):
     rules: list[_RedTeamRuleSchema] = Field(default_factory=list)
 
 
-def generate_redteam_rules(detail: TraceDetail, *, use_gemini: bool = False, model: str = "gemini-3.8-flash") -> list[dict[str, Any]]:
+def generate_redteam_rules(detail: TraceDetail, *, use_gemini: bool = False, model: str = "gemini-3.5-flash-lite") -> list[dict[str, Any]]:
     """Synthesize adversarial chaos scenarios targeting the tools & retrieval nodes in a trace."""
     rules: list[dict[str, Any]] = []
     seen_targets: set[str] = set()
@@ -101,7 +101,7 @@ def generate_redteam_rules(detail: TraceDetail, *, use_gemini: bool = False, mod
         try:
             from google import genai  # type: ignore[import-not-found]
 
-            client = genai.Client(api_key=api_key)
+            client = genai.Client(api_key=api_key, http_options={"timeout": 20000})
             summary = [
                 {"name": s.name, "type": s.span_type, "has_output": s.output_data is not None}
                 for s in detail.spans

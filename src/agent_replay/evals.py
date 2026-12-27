@@ -279,7 +279,7 @@ def run_judge(
     try:
         from google import genai  # type: ignore[import-not-found]
 
-        client = genai.Client(api_key=api_key)
+        client = genai.Client(api_key=api_key, http_options={"timeout": 20000})
         schema = _GeminiJudgeSchema.model_json_schema()
 
         def _score_pair(first_label: str, first_out: Any, second_label: str, second_out: Any) -> _GeminiJudgeSchema:

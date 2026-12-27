@@ -37,9 +37,13 @@ app.add_middleware(
 
 
 def _load_env_if_needed() -> None:
-    """Load `.env` from cwd/project root so adding GEMINI_API_KEY takes effect without code edits."""
+    """Load `.env` from project root so adding GEMINI_API_KEY works immediately (even if initially empty)."""
     if not os.environ.get("GEMINI_API_KEY"):
-        load_dotenv(override=False)
+        repo_env = Path(__file__).resolve().parents[2] / ".env"
+        if repo_env.exists():
+            load_dotenv(dotenv_path=repo_env, override=True)
+        else:
+            load_dotenv(override=True)
 
 
 _load_env_if_needed()
@@ -135,7 +139,7 @@ class JudgeFeedbackRequest(BaseModel):
 
 class RedTeamRequest(BaseModel):
     use_gemini: bool = False
-    model: str = "gemini-3.8-flash"
+    model: str = "gemini-3.5-flash-lite"
 
 
 class ChaosSweepRequest(BaseModel):
