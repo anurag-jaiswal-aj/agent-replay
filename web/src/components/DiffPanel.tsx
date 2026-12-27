@@ -1,7 +1,8 @@
 "use client";
 
-import React from "react";
-import type { Trace, TraceDiff } from "@/lib/types";
+import React, { useMemo } from "react";
+import { Background, Controls, Handle, Position, ReactFlow, type Edge, type Node, type NodeProps } from "@xyflow/react";
+import type { SpanDiffItem, Trace, TraceDiff } from "@/lib/types";
 
 const CHANGE_BADGE: Record<string, string> = {
   unchanged: "bg-slate-700/40 text-slate-300",
@@ -11,6 +12,79 @@ const CHANGE_BADGE: Record<string, string> = {
   removed: "bg-rose-500/20 text-rose-300",
   chaos: "bg-orange-500/25 text-orange-200",
 };
+
+const NODE_BORDER: Record<string, string> = {
+  unchanged: "border-slate-600/60 bg-[#11151f]",
+  replayed: "border-dashed border-cyan-400/70 bg-[#0d1924]",
+  modified: "border-amber-400/80 bg-[#1c180f]",
+  added: "border-emerald-400/80 bg-[#0d1c16]",
+  removed: "border-dashed border-rose-500/80 bg-[#1c1014] opacity-85",
+  chaos: "border-orange-400 bg-[#22150d] shadow-[0_0_16px_rgba(251,146,60,0.28)]",
+};
+
+interface DiffNodeData extends Record<string, unknown> {
+  item: SpanDiffItem;
+}
+
+function DiffNode({ data }: NodeProps<Node<DiffNodeData>>) {
+  const { item } = data;
+  return (
+    <div className={`min-w-[180px] max-w-[205px] rounded-xl border px-3 py-2 ${NODE_BORDER[item.change] || NODE_BORDER.unchanged}`}>
+      <Handle type="target" position={Position.Top} className="!h-2 !w-2 !bg-slate-500" />
+      <div className="flex items-center justify-between gap-2">
+        <span className={`rounded px-1.5 py-0.5 font-mono text-[9px] uppercase ${CHANGE_BADGE[item.change]}`}>
+          {item.change}
+        </span>
+        <span className="font-mono text-[9px] text-slate-400">{item.span_type}</span>
+      </div>
+      <div className="mt-1 truncate font-mono text-[11px] font-semibold text-white">{item.name}</div>
+      <div className="mt-1 flex items-center gap-2 font-mono text-[10px] text-slate-400">
+        <span>{item.latency_delta_ms >= 0 ? "+" : ""}{item.latency_delta_ms.toFixed(1)}ms</span>
+        {item.token_delta !== 0 && <span>· {item.token_delta >= 0 ? "+" : ""}{item.token_delta}t</span>}
+      </div>
+      <Handle type="source" position={Position.Bottom} className="!h-2 !w-2 !bg-slate-500" />
+    </div>
+  );
+}
+
+const diffNodeTypes = { diffNode: DiffNode };
+
+function buildDiffGraph(items: SpanDiffItem[]): { nodes: Node<DiffNodeData>[]; edges: Edge[] } {
+  const nodes: Node<DiffNodeData>[] = [];
+  const edges: Edge[] = [];
+  const cols = 3;
+  const X_GAP = 230;
+  const Y_GAP = 112;
+
+  items.forEach((item, idx) => {
+    const row = Math.floor(idx / cols);
+    const col = idx % cols;
+    nodes.push({
+      id: `diff-${idx}`,
+      type: "diffNode",
+      position: { x: col * X_GAP, y: row * Y_GAP },
+      data: { item },
+    });
+    if (idx > 0) {
+      const color =
+        item.change === "chaos"
+          ? "#fb923c"
+          : item.change === "removed"
+            ? "#f43f5e"
+            : item.change === "replayed"
+              ? "#22d3ee"
+              : "#475569";
+      edges.push({
+        id: `de-${idx - 1}-${idx}`,
+        source: `diff-${idx - 1}`,
+        target: `diff-${idx}`,
+        animated: item.change === "chaos",
+        style: { stroke: color, strokeWidth: item.change === "chaos" ? 2 : 1.5, strokeDasharray: item.change === "removed" ? "4 4" : undefined },
+      });
+    }
+  });
+  return { nodes, edges };
+}
 
 export function DiffPanel({
   traces,
@@ -27,6 +101,8 @@ export function DiffPanel({
   onChangeBaseline: (id: string) => void;
   onChangeCandidate: (id: string) => void;
 }) {
+  const graph = useMemo(() => buildDiffGraph(diff?.items || []), [diff]);
+
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 gap-3 rounded-xl border border-[#1f2636] bg-[#0d1119] p-4 md:grid-cols-2">
@@ -71,7 +147,22 @@ export function DiffPanel({
             <MetricCard label="Latency Δ" value={`${diff.latency_delta_ms >= 0 ? "+" : ""}${diff.latency_delta_ms.toFixed(1)}ms`} />
           </div>
 
-          <div className="overflow-hidden rounded-xl border border-[#1f2636] bg-[#0d1119]">
+          <div className="h-[300px] w-full min-w-0 overflow-hidden rounded-xl border border-[#1f2636] bg-[#0b0e15]">
+            <ReactFlow
+              key={`${baselineId}-${candidateId}`}
+              nodes={graph.nodes}
+              edges={graph.edges}
+              nodeTypes={diffNodeTypes}
+              fitView
+              fitViewOptions={{ padding: 0.25 }}
+              proOptions={{ hideAttribution: true }}
+            >
+              <Background color="#1e2433" gap={20} size={1} />
+              <Controls showInteractive={false} />
+            </ReactFlow>
+          </div>
+
+          <div className="overflow-x-auto rounded-xl border border-[#1f2636] bg-[#0d1119]">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-[#1f2636] bg-[#111622] text-[11px] uppercase tracking-wide text-slate-400">
                 <tr>
@@ -94,14 +185,14 @@ export function DiffPanel({
                       <div className="font-mono font-semibold text-slate-100">{item.name}</div>
                       <div className="text-[10px] text-slate-500">{item.span_type}</div>
                     </td>
-                    <td className="max-w-[280px] px-4 py-3">
-                      <pre className="max-h-24 overflow-auto rounded bg-[#090c12] p-2 text-[10px] text-slate-400">
+                    <td className="max-w-[260px] px-4 py-3">
+                      <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-all rounded bg-[#090c12] p-2 text-[10px] text-slate-400">
                         {item.baseline_error || JSON.stringify(item.baseline_output ?? null, null, 2)}
                       </pre>
                     </td>
-                    <td className="max-w-[280px] px-4 py-3">
+                    <td className="max-w-[260px] px-4 py-3">
                       <pre
-                        className={`max-h-24 overflow-auto rounded bg-[#090c12] p-2 text-[10px] ${
+                        className={`max-h-24 overflow-auto whitespace-pre-wrap break-all rounded bg-[#090c12] p-2 text-[10px] ${
                           item.candidate_error ? "text-red-300" : item.change === "chaos" ? "text-orange-200" : "text-emerald-200"
                         }`}
                       >

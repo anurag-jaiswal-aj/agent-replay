@@ -33,10 +33,14 @@ cd web && npm install && npm run dev
 ```
 
 Open `http://localhost:3000`:
-* **Trace DAG & Fork** — interactive React Flow graph, secret-scrubbed I/O inspector, inline output override, chaos injection, red-team suggestions, JSON/cassette export, and trace delete.
-* **Trajectory Diff** — Levenshtein DAG edit distance, similarity %, replayed vs. live span counts, token/latency deltas, and side-by-side payload diffs.
-* **Eval Pyramid** — 12 deterministic rules → DAG similarity → cached Gemini 3.8 Flash judge (or offline heuristic), human pass/fail calibration feedback, and historical run trend bar.
+* **Trace DAG & Fork** — interactive React Flow graph, secret-scrubbed I/O inspector, sticky Time-Travel Fork & Chaos Injector footer, red-team suggestions, **Add Eval**, **OTLP**, and **JSON/cassette** exports.
+* **Trajectory Diff** — **color-coded Visual Diff DAG** + Levenshtein edit distance, similarity %, replayed vs. live span counts, token/latency deltas, and side-by-side payload diffs.
+* **Eval Pyramid** — 12 deterministic rules → DAG similarity → cached Gemini 3.8 Flash judge (or offline heuristic), human pass/fail calibration feedback, historical run trend bar, and **live suite case promotion/deletion** synced to `examples/eval_suite.yaml`.
 * **Chaos & Cassettes** — 1-click Chaos Resilience Sweep scoring crash vs. impacted vs. resilient across all generated red-team faults, plus full JSON cassette download/delete management.
+* **Run Live Trace** — execute `support_triage_agent` live from the dashboard with custom prompts, charge amounts (`> $250` triggers `KB-311` manager approval), and optional wire chaos faults.
+
+## OpenTelemetry (OTLP/JSON) Interoperability
+Point any OTLP/JSON exporter at `POST http://127.0.0.1:8000/v1/traces` (secrets inside span attributes are scrubbed automatically), or export any recorded trace back to standard OTLP/JSON via `GET /api/traces/{id}/otel` (or the **OTLP** button in the UI).
 
 ## Zero-Code-Change MCP Stdio Proxy
 Drop `agentreplay mcp-proxy` in front of **any** stdio MCP server (Cursor, Claude Desktop, Antigravity, LangGraph, etc.):

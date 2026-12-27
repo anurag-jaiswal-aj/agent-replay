@@ -1,24 +1,29 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
+import yaml
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from .chaos import ChaosInjectedError, ChaosInjector
 from .evals import load_suite_yaml, render_eval_markdown, run_eval_suite
-from .models import ChaosRule, EvalSuite, JudgeFeedback, Span, SpanType, Trace, utc_now
+from .models import ChaosRule, EvalCase, EvalSuite, JudgeFeedback, Span, SpanType, Trace, utc_now
+from .otlp import export_otlp_json, ingest_otlp_json
 from .redteam import generate_redteam_rules
 from .replay import diff_traces, fork_trace_snapshot
 from .scrubber import canonical_hash, scrub_data
 from .store import DEFAULT_DB_PATH, TraceStore
+from .tracer import trace_run
 
 app = FastAPI(
     title="AgentReplay API",
-    version="0.2.0",
-    description="Deterministic flight recorder, MCP/HTTP proxy, chaos tester, and 3-tier regression eval API.",
+    version="1.0.0",
+    description="Deterministic flight recorder, OTLP receiver, MCP/HTTP proxy, chaos tester, and 3-tier regression eval API.",
 )
 
 app.add_middleware(
@@ -33,6 +38,39 @@ app.add_middleware(
 def _get_store() -> TraceStore:
     db_path = os.environ.get("AGENT_REPLAY_DB", DEFAULT_DB_PATH)
     return TraceStore(db_path)
+
+
+def _resolve_suite_path(raw_path: str | None) -> Path:
+    """Safely resolve eval suite YAML paths inside `examples/` or `.agentreplay/` only."""
+    target = Path(raw_path or "examples/eval_suite.yaml").resolve()
+    allowed_roots = [Path("examples").resolve(), Path(".agentreplay").resolve()]
+    if not any(target == root or root in target.parents for root in allowed_roots):
+        raise HTTPException(status_code=400, detail="Suite path must reside inside examples/ or .agentreplay/")
+    if target.suffix.lower() not in (".yaml", ".yml"):
+        raise HTTPException(status_code=400, detail="Suite path must be a YAML file")
+    return target
+
+
+def _save_suite_yaml(path: Path, suite: EvalSuite) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        yaml.safe_dump(suite.model_dump(exclude_none=True), sort_keys=False, allow_unicode=True),
+        encoding="utf-8",
+    )
+
+
+class DemoRunRequest(BaseModel):
+    query: str = "I was charged twice for my Pro plan today — please refund the duplicate charge."
+    customer_id: str = "cus_4821"
+    amount_hint: float = Field(99.0, ge=1.0, le=50000.0)
+    version_tag: str = "live-demo"
+    tags: list[str] = Field(default_factory=list)
+    chaos_rules: list[ChaosRule] = Field(default_factory=list)
+
+
+class EvalCaseUpsertRequest(BaseModel):
+    case: EvalCase
+    suite_path: str | None = None
 
 
 class IngestSpanInput(BaseModel):
@@ -104,10 +142,63 @@ class EvalSuiteSaveRequest(BaseModel):
 def health() -> dict[str, Any]:
     return {
         "status": "ok",
-        "version": "0.2.0",
+        "version": "1.0.0",
         "db": os.environ.get("AGENT_REPLAY_DB", DEFAULT_DB_PATH),
         "gemini_configured": bool(os.environ.get("GEMINI_API_KEY")),
     }
+
+
+@app.post("/v1/traces")
+def ingest_otlp(payload: dict[str, Any]) -> dict[str, Any]:
+    """Standard OpenTelemetry OTLP/JSON trace receiver (`ExportTraceServiceRequest`)."""
+    store = _get_store()
+    details = ingest_otlp_json(store, payload)
+    return {
+        "partialSuccess": {},
+        "ingested_trace_ids": [d.trace.id for d in details],
+        "trace_count": len(details),
+    }
+
+
+@app.post("/api/demo/run")
+async def run_demo_live(body: DemoRunRequest) -> dict[str, Any]:
+    """Execute the instrumented demo support agent live with custom inputs & optional chaos."""
+    examples_dir = str(Path("examples").resolve())
+    if examples_dir not in sys.path:
+        sys.path.insert(0, examples_dir)
+    from demo_agent import run_support_agent  # type: ignore[import-not-found]
+
+    store = _get_store()
+    injector = ChaosInjector(body.chaos_rules) if body.chaos_rules else None
+    run_tags = list(dict.fromkeys([*body.tags, "live-run", *(["chaos"] if body.chaos_rules else [])]))
+    err_msg: str | None = None
+    try:
+        with trace_run(
+            "support_triage_agent",
+            store,
+            input_summary=body.query,
+            version_tag=body.version_tag,
+            tags=run_tags,
+            chaos=injector,
+        ) as tr:
+            tr.final_output = await run_support_agent(body.query, body.customer_id, amount_hint=body.amount_hint)
+            trace_id = tr.id
+    except ChaosInjectedError as exc:
+        err_msg = str(exc)
+        latest = store.list_traces(limit=1)
+        trace_id = latest[0].id
+    detail = store.get_trace_detail(trace_id)
+    assert detail is not None
+    return {**detail.model_dump(), "chaos_error": err_msg}
+
+
+@app.get("/api/traces/{trace_id}/otel")
+def export_trace_otel(trace_id: str) -> dict[str, Any]:
+    store = _get_store()
+    detail = store.get_trace_detail(trace_id)
+    if not detail:
+        raise HTTPException(status_code=404, detail=f"Trace not found: {trace_id}")
+    return export_otlp_json(detail)
 
 
 @app.get("/api/analytics")
@@ -347,11 +438,41 @@ def list_eval_runs(limit: int = Query(50, ge=1, le=200)) -> list[dict[str, Any]]
 
 
 @app.get("/api/evals/default-suite")
-def get_default_suite() -> dict[str, Any]:
-    suite_path = Path("examples/eval_suite.yaml")
-    if not suite_path.exists():
-        raise HTTPException(status_code=404, detail="examples/eval_suite.yaml not found")
-    return load_suite_yaml(suite_path).model_dump()
+def get_default_suite(suite_path: str | None = None) -> dict[str, Any]:
+    path = _resolve_suite_path(suite_path)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail=f"{path.name} not found")
+    return load_suite_yaml(path).model_dump()
+
+
+@app.post("/api/evals/cases")
+def upsert_eval_case(body: EvalCaseUpsertRequest) -> dict[str, Any]:
+    path = _resolve_suite_path(body.suite_path)
+    if path.exists():
+        suite = load_suite_yaml(path)
+    else:
+        suite = EvalSuite(name="custom-suite", agent_name="support_triage_agent")
+    existing_idx = next((i for i, c in enumerate(suite.cases) if c.id == body.case.id), None)
+    if existing_idx is not None:
+        suite.cases[existing_idx] = body.case
+    else:
+        suite.cases.append(body.case)
+    _save_suite_yaml(path, suite)
+    return suite.model_dump()
+
+
+@app.delete("/api/evals/cases/{case_id}")
+def delete_eval_case(case_id: str, suite_path: str | None = None) -> dict[str, Any]:
+    path = _resolve_suite_path(suite_path)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail=f"{path.name} not found")
+    suite = load_suite_yaml(path)
+    before = len(suite.cases)
+    suite.cases = [c for c in suite.cases if c.id != case_id]
+    if len(suite.cases) == before:
+        raise HTTPException(status_code=404, detail=f"Case not found: {case_id}")
+    _save_suite_yaml(path, suite)
+    return suite.model_dump()
 
 
 @app.post("/api/evals/run")
@@ -360,9 +481,9 @@ def run_eval(body: EvalRunRequest) -> dict[str, Any]:
     if body.suite is not None:
         suite = body.suite
     else:
-        path = body.suite_path or "examples/eval_suite.yaml"
-        if not Path(path).exists():
-            raise HTTPException(status_code=404, detail=f"Eval suite file not found: {path}")
+        path = _resolve_suite_path(body.suite_path)
+        if not path.exists():
+            raise HTTPException(status_code=404, detail=f"Eval suite file not found: {path.name}")
         suite = load_suite_yaml(path)
     run = run_eval_suite(store, suite, fail_below=body.fail_below, use_judge=body.use_judge)
     return {**run.model_dump(), "markdown": render_eval_markdown(run)}

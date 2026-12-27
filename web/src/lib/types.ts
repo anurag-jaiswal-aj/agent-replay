@@ -183,6 +183,34 @@ export interface ChaosSweepResult {
   matrix: ChaosSweepRow[];
 }
 
+export interface DeterministicRule {
+  kind: string;
+  value?: unknown;
+  description?: string;
+}
+
+export interface EvalCaseDef {
+  id: string;
+  name: string;
+  description?: string;
+  baseline_trace_id?: string | null;
+  baseline_tag?: string | null;
+  candidate_trace_id?: string | null;
+  candidate_tag?: string | null;
+  rules: DeterministicRule[];
+  judge_rubric?: string;
+  weight?: number;
+}
+
+export interface EvalSuiteDef {
+  name: string;
+  agent_name: string;
+  fail_below: number;
+  use_judge: boolean;
+  judge_model: string;
+  cases: EvalCaseDef[];
+}
+
 export interface RedTeamSuggestion {
   title: string;
   rationale: string;

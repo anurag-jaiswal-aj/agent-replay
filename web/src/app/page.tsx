@@ -1,13 +1,26 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Activity, Download, Flame, GitCompare, GitFork, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import {
+  Activity,
+  BookmarkPlus,
+  Download,
+  Flame,
+  GitCompare,
+  GitFork,
+  Play,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
 import { api } from "@/lib/api";
 import type {
   AnalyticsSummary,
   Cassette,
   ChaosSweepResult,
+  EvalCaseDef,
   EvalRun,
+  EvalSuiteDef,
   RedTeamSuggestion,
   Span,
   Trace,
@@ -19,6 +32,8 @@ import { SpanInspector } from "@/components/SpanInspector";
 import { DiffPanel } from "@/components/DiffPanel";
 import { EvalBoard } from "@/components/EvalBoard";
 import { ChaosCassettesPanel } from "@/components/ChaosCassettesPanel";
+import { LiveRunModal } from "@/components/LiveRunModal";
+import { AddEvalCaseModal } from "@/components/AddEvalCaseModal";
 
 type Tab = "dag" | "diff" | "evals" | "chaos";
 type FilterChip = "all" | "ok" | "error" | "fork" | "chaos";
@@ -34,6 +49,7 @@ export default function HomePage() {
   const [candidateId, setCandidateId] = useState<string>("");
   const [diff, setDiff] = useState<TraceDiff | null>(null);
   const [evalRuns, setEvalRuns] = useState<EvalRun[]>([]);
+  const [suite, setSuite] = useState<EvalSuiteDef | null>(null);
   const [cassettes, setCassettes] = useState<Cassette[]>([]);
   const [sweep, setSweep] = useState<ChaosSweepResult | null>(null);
   const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
@@ -41,6 +57,8 @@ export default function HomePage() {
   const [filter, setFilter] = useState("");
   const [chip, setChip] = useState<FilterChip>("all");
   const [busy, setBusy] = useState(false);
+  const [liveModalOpen, setLiveModalOpen] = useState(false);
+  const [evalModalOpen, setEvalModalOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,18 +70,20 @@ export default function HomePage() {
   const loadAll = useCallback(async () => {
     try {
       setError(null);
-      const [h, an, trs, evs, cs] = await Promise.all([
+      const [h, an, trs, evs, cs, st] = await Promise.all([
         api.health(),
         api.analytics(),
         api.listTraces(),
         api.listEvals(),
         api.listCassettes(),
+        api.getDefaultSuite().catch(() => null),
       ]);
       setGeminiReady(h.gemini_configured);
       setAnalytics(an);
       setTraces(trs);
       setEvalRuns(evs);
       setCassettes(cs);
+      setSuite(st);
       if (trs.length && (!selectedTraceId || !trs.some((t) => t.id === selectedTraceId))) {
         const base = trs.find((t) => t.tags.includes("baseline")) || trs[0];
         setSelectedTraceId(base.id);
@@ -130,6 +150,62 @@ export default function HomePage() {
     }
   };
 
+  const handleLiveRun = async (opts: { query: string; amountHint: number; versionTag: string; fault: string }) => {
+    setBusy(true);
+    try {
+      const targetMap: Record<string, { target_name: string; target_type: string }> = {
+        prompt_injection_append: { target_name: "kb_retrieve", target_type: "retrieval" },
+        http_500: { target_name: "billing_lookup", target_type: "mcp" },
+        schema_field_rename: { target_name: "billing_lookup", target_type: "mcp" },
+        timeout: { target_name: "billing_lookup", target_type: "mcp" },
+      };
+      const chaosRules = opts.fault ? [{ ...targetMap[opts.fault], fault: opts.fault }] : [];
+      const res = await api.runDemo({
+        query: opts.query,
+        amount_hint: opts.amountHint,
+        version_tag: opts.versionTag || "live-demo",
+        chaos_rules: chaosRules,
+      });
+      setLiveModalOpen(false);
+      await loadAll();
+      setSelectedTraceId(res.trace.id);
+      setTab("dag");
+      notify(`Recorded live trace ${res.trace.id} (${res.trace.status})`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Live run failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveEvalCase = async (evalCase: EvalCaseDef) => {
+    setBusy(true);
+    try {
+      const updated = await api.upsertEvalCase(evalCase);
+      setSuite(updated);
+      setEvalModalOpen(false);
+      setTab("evals");
+      notify(`Saved eval case "${evalCase.name}"`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to save eval case");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteEvalCase = async (caseId: string) => {
+    setBusy(true);
+    try {
+      const updated = await api.deleteEvalCase(caseId);
+      setSuite(updated);
+      notify(`Removed eval case ${caseId}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Delete case failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleDeleteTrace = async (id: string) => {
     setBusy(true);
     try {
@@ -145,15 +221,21 @@ export default function HomePage() {
     }
   };
 
-  const handleDownloadTrace = () => {
-    if (!detail) return;
-    const blob = new Blob([JSON.stringify(detail, null, 2)], { type: "application/json" });
+  const downloadBlob = (filename: string, obj: unknown) => {
+    const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${detail.trace.id}.trace.json`;
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadOtel = async () => {
+    if (!detail) return;
+    const otlp = await api.exportOtel(detail.trace.id);
+    downloadBlob(`${detail.trace.id}.otlp.json`, otlp);
+    notify(`Exported OTLP/JSON for ${detail.trace.id}`);
   };
 
   const handleRedteam = async () => {
@@ -249,13 +331,15 @@ export default function HomePage() {
               <GitFork className="h-4 w-4" />
             </div>
             <div>
-              <h1 className="text-sm font-bold tracking-tight text-white">AgentReplay</h1>
-              <p className="text-[11px] text-slate-400">Flight Recorder · MCP Proxy · Chaos Tester · 3-Tier Eval Gate</p>
+              <h1 className="text-sm font-bold tracking-tight text-white">
+                AgentReplay <span className="ml-1 rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">v1.0</span>
+              </h1>
+              <p className="text-[11px] text-slate-400">OTLP · MCP Proxy · Time-Travel Fork · Chaos Sweep · Eval Gate</p>
             </div>
           </div>
 
           {analytics && (
-            <div className="hidden flex-wrap items-center gap-2 font-mono text-[11px] lg:flex">
+            <div className="hidden flex-wrap items-center gap-2 font-mono text-[11px] xl:flex">
               <Pill label="traces" value={String(analytics.total_traces)} />
               <Pill label="forks" value={String(analytics.forked_traces)} color="text-cyan-300" />
               <Pill label="cassettes" value={String(analytics.cassette_count ?? cassettes.length)} color="text-violet-300" />
@@ -267,6 +351,12 @@ export default function HomePage() {
           )}
 
           <div className="flex items-center gap-2">
+            <button
+              onClick={() => setLiveModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400"
+            >
+              <Play className="h-3.5 w-3.5" /> Run Live Trace
+            </button>
             <button
               onClick={loadAll}
               className="inline-flex items-center gap-1 rounded-lg border border-[#283146] bg-[#131823] px-2.5 py-1.5 text-xs text-slate-200 hover:bg-[#1c2333]"
@@ -288,6 +378,15 @@ export default function HomePage() {
         </div>
       )}
 
+      <LiveRunModal open={liveModalOpen} busy={busy} onClose={() => setLiveModalOpen(false)} onRun={handleLiveRun} />
+      <AddEvalCaseModal
+        open={evalModalOpen}
+        trace={detail?.trace || null}
+        busy={busy}
+        onClose={() => setEvalModalOpen(false)}
+        onSave={handleSaveEvalCase}
+      />
+
       <main className="mx-auto grid max-w-[1600px] grid-cols-1 gap-4 overflow-x-hidden px-5 py-4 lg:grid-cols-[268px_minmax(0,1fr)]">
         {/* Trace Sidebar */}
         <aside className="flex max-h-[calc(100vh-96px)] flex-col overflow-hidden rounded-xl border border-[#1f2636] bg-[#0d1119]">
@@ -305,8 +404,8 @@ export default function HomePage() {
                   onClick={() => setChip(c)}
                   className={`rounded-md px-2 py-0.5 text-[10px] font-medium uppercase transition ${
                     chip === c
-                      ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/40"
-                      : "bg-[#141a26] text-slate-400 border border-transparent hover:text-slate-200"
+                      ? "border border-cyan-500/40 bg-cyan-500/20 text-cyan-200"
+                      : "border border-transparent bg-[#141a26] text-slate-400 hover:text-slate-200"
                   }`}
                 >
                   {c}
@@ -352,9 +451,13 @@ export default function HomePage() {
                                 ? "bg-orange-500/20 text-orange-300"
                                 : tg === "baseline"
                                   ? "bg-emerald-500/15 text-emerald-300"
-                                  : tg === "mcp-proxy"
-                                    ? "bg-amber-500/20 text-amber-300"
-                                    : "bg-slate-700/50 text-slate-300"
+                                  : tg === "otlp"
+                                    ? "bg-violet-500/20 text-violet-200"
+                                    : tg === "live-run"
+                                      ? "bg-cyan-500/20 text-cyan-200"
+                                      : tg === "mcp-proxy"
+                                        ? "bg-amber-500/20 text-amber-300"
+                                        : "bg-slate-700/50 text-slate-300"
                             }`}
                           >
                             {tg}
@@ -371,7 +474,7 @@ export default function HomePage() {
 
         {/* Main Workspace */}
         <section className="min-w-0 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="inline-flex flex-wrap rounded-xl border border-[#1f2636] bg-[#0d1119] p-1 text-xs">
               <TabButton active={tab === "dag"} onClick={() => setTab("dag")} icon={<Activity className="h-3.5 w-3.5" />} label="Trace DAG & Fork" />
               <TabButton active={tab === "diff"} onClick={() => setTab("diff")} icon={<GitCompare className="h-3.5 w-3.5" />} label="Trajectory Diff" />
@@ -380,8 +483,7 @@ export default function HomePage() {
             </div>
 
             {detail && tab === "dag" && (
-              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                <span className="font-mono text-slate-300">{detail.trace.id}</span>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
                 {detail.trace.parent_trace_id && (
                   <button
                     onClick={() => {
@@ -395,7 +497,21 @@ export default function HomePage() {
                   </button>
                 )}
                 <button
-                  onClick={handleDownloadTrace}
+                  onClick={() => setEvalModalOpen(true)}
+                  title="Promote this trace to eval_suite.yaml"
+                  className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-300 hover:bg-emerald-500/20"
+                >
+                  <BookmarkPlus className="h-3 w-3" /> Add Eval
+                </button>
+                <button
+                  onClick={handleDownloadOtel}
+                  title="Export OpenTelemetry OTLP/JSON"
+                  className="inline-flex items-center gap-1 rounded-md border border-violet-500/35 bg-violet-500/10 px-2 py-1 text-[11px] text-violet-200 hover:bg-violet-500/20"
+                >
+                  <Download className="h-3 w-3" /> OTLP
+                </button>
+                <button
+                  onClick={() => downloadBlob(`${detail.trace.id}.trace.json`, detail)}
                   title="Download trace JSON"
                   className="inline-flex items-center gap-1 rounded-md border border-[#2a3449] bg-[#131823] px-2 py-1 text-[11px] text-slate-300 hover:bg-[#1b2232]"
                 >
@@ -423,8 +539,11 @@ export default function HomePage() {
                 />
                 {detail && (
                   <div className="rounded-xl border border-[#1f2636] bg-[#0d1119] p-3">
-                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Final Trace Output</div>
-                    <pre className="mt-1.5 max-h-32 overflow-auto rounded-lg bg-[#090c12] p-2.5 text-[11px] text-slate-200">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Final Trace Output</span>
+                      <span className="font-mono text-[10px] text-slate-500">{detail.trace.id}</span>
+                    </div>
+                    <pre className="mt-1.5 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-[#090c12] p-2.5 text-[11px] text-slate-200">
                       {JSON.stringify(detail.trace.final_output ?? null, null, 2)}
                     </pre>
                   </div>
@@ -453,7 +572,14 @@ export default function HomePage() {
           )}
 
           {tab === "evals" && (
-            <EvalBoard runs={evalRuns} busy={busy} onRunEval={handleRunEval} onFeedback={handleFeedback} />
+            <EvalBoard
+              runs={evalRuns}
+              suite={suite}
+              busy={busy}
+              onRunEval={handleRunEval}
+              onFeedback={handleFeedback}
+              onDeleteCase={handleDeleteEvalCase}
+            />
           )}
 
           {tab === "chaos" && (

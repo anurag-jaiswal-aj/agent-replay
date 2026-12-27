@@ -1,19 +1,23 @@
 "use client";
 
 import React from "react";
-import { CheckCircle2, Play, ThumbsDown, ThumbsUp, XCircle } from "lucide-react";
-import type { EvalRun } from "@/lib/types";
+import { CheckCircle2, Play, ThumbsDown, ThumbsUp, Trash2, XCircle } from "lucide-react";
+import type { EvalRun, EvalSuiteDef } from "@/lib/types";
 
 export function EvalBoard({
   runs,
+  suite,
   busy,
   onRunEval,
   onFeedback,
+  onDeleteCase,
 }: {
   runs: EvalRun[];
+  suite: EvalSuiteDef | null;
   busy: boolean;
   onRunEval: () => void;
   onFeedback: (runId: string, caseId: string, judgePassed: boolean, humanPassed: boolean) => void;
+  onDeleteCase: (caseId: string) => void;
 }) {
   const latest = runs[0] || null;
 
@@ -140,6 +144,38 @@ export function EvalBoard({
                     }`}
                   >
                     {(r.overall_score * 100).toFixed(0)}% · {r.id.slice(-5)}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {suite && (
+            <div className="rounded-xl border border-[#1f2636] bg-[#0d1119] p-4">
+              <div className="mb-2 flex items-center justify-between">
+                <div className="text-xs font-semibold text-slate-300">
+                  Configured Suite Cases (`{suite.name}`, {suite.cases.length})
+                </div>
+                <span className="font-mono text-[10px] text-slate-500">gate ≥ {(suite.fail_below * 100).toFixed(0)}%</span>
+              </div>
+              <div className="space-y-2">
+                {suite.cases.map((sc) => (
+                  <div key={sc.id} className="flex items-center justify-between gap-3 rounded-lg border border-[#1f2636] bg-[#111622] px-3 py-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="truncate font-medium text-white">{sc.name}</div>
+                      <div className="font-mono text-[10px] text-slate-500">
+                        {sc.id} · {sc.rules.length} rules
+                        {sc.candidate_trace_id ? ` · cand:${sc.candidate_trace_id}` : sc.candidate_tag ? ` · tag:${sc.candidate_tag}` : ""}
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => onDeleteCase(sc.id)}
+                      disabled={busy}
+                      title="Remove case from eval_suite.yaml"
+                      className="rounded border border-red-500/30 bg-red-500/10 p-1.5 text-red-300 hover:bg-red-500/20 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
                   </div>
                 ))}
               </div>

@@ -12,6 +12,7 @@ from .models import (
     Trace,
     TraceDiff,
 )
+from .otlp import export_otlp_json, ingest_otlp_json
 from .proxy import MCPProxySession
 from .store import TraceStore
 from .tracer import ReplayContext, span, trace, trace_run
@@ -31,6 +32,8 @@ __all__ = [
     "Trace",
     "TraceDiff",
     "TraceStore",
+    "export_otlp_json",
+    "ingest_otlp_json",
     "instrument_httpx_client",
     "span",
     "trace",

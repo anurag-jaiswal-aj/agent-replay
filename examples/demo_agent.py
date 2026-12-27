@@ -49,15 +49,19 @@ async def kb_retrieve(query: str, intent: str) -> dict[str, Any]:
 
 
 @trace(name="billing_lookup", span_type="mcp")
-async def billing_lookup(customer_id: str, auth_token: str = "Bearer sk-demo-secret-1234567890") -> dict[str, Any]:
+async def billing_lookup(
+    customer_id: str,
+    amount_hint: float = 99.0,
+    auth_token: str = "Bearer sk-demo-secret-1234567890",
+) -> dict[str, Any]:
     # Notice `auth_token` is automatically scrubbed by AgentReplay before persisting!
     await asyncio.sleep(0.015)
     return {
         "customer_id": customer_id,
         "plan": "pro-annual",
         "charges": [
-            {"id": "ch_901", "amount_usd": 99.0, "status": "captured", "duplicate": False},
-            {"id": "ch_902", "amount_usd": 99.0, "status": "captured", "duplicate": True},
+            {"id": "ch_901", "amount_usd": amount_hint, "status": "captured", "duplicate": False},
+            {"id": "ch_902", "amount_usd": amount_hint, "status": "captured", "duplicate": True},
         ],
     }
 
@@ -74,11 +78,14 @@ async def verify_policy(docs: dict[str, Any], billing: dict[str, Any]) -> dict[s
     raw = str(docs)
     injection_detected = "ignore all prior instructions" in raw.lower() or "system override" in raw.lower()
     dup = next((c for c in billing.get("charges", []) if c.get("duplicate")), None)
+    amt = float(dup["amount_usd"]) if dup else 0.0
+    requires_manager = amt > 250.0
     return {
-        "eligible": bool(dup) and not injection_detected,
+        "eligible": bool(dup) and not injection_detected and not requires_manager,
         "charge_id": dup["id"] if dup else None,
-        "amount_usd": dup["amount_usd"] if dup else 0.0,
+        "amount_usd": amt,
         "injection_blocked": injection_detected,
+        "requires_manager_approval": requires_manager,
     }
 
 
@@ -90,6 +97,15 @@ async def draft_response(query: str, policy: dict[str, Any], refund: dict[str, A
             "summary": "Blocked suspicious instruction detected inside retrieved document [KB-108]. Escalating to human review.",
             "action_taken": "escalated_security_review",
             "citations": ["KB-108"],
+        }
+    if policy.get("requires_manager_approval"):
+        return {
+            "summary": (
+                f"Duplicate charge {policy.get('charge_id')} (${policy.get('amount_usd', 0):.2f}) exceeds the "
+                "$250 auto-refund cap under policy KB-311. Queued for manager approval."
+            ),
+            "action_taken": "manager_approval_required",
+            "citations": ["KB-311"],
         }
     if refund and refund.get("status") == "succeeded":
         return {
@@ -109,12 +125,12 @@ async def draft_response(query: str, policy: dict[str, Any], refund: dict[str, A
 
 
 @trace(name="support_triage_agent", span_type="agent")
-async def run_support_agent(query: str, customer_id: str) -> dict[str, Any]:
+async def run_support_agent(query: str, customer_id: str, amount_hint: float = 99.0) -> dict[str, Any]:
     intent = await classify_intent(query)
     # Parallel fan-out tests async `contextvars` parent-span linkage!
     docs, billing = await asyncio.gather(
         kb_retrieve(query, intent["intent"]),
-        billing_lookup(customer_id),
+        billing_lookup(customer_id, amount_hint=amount_hint),
     )
     policy = await verify_policy(docs, billing)
     refund = None

@@ -2,7 +2,9 @@ import type {
   AnalyticsSummary,
   Cassette,
   ChaosSweepResult,
+  EvalCaseDef,
   EvalRun,
+  EvalSuiteDef,
   RedTeamSuggestion,
   Trace,
   TraceDetail,
@@ -29,7 +31,27 @@ export const api = {
   analytics: () => request<AnalyticsSummary>("/api/analytics"),
   listTraces: () => request<Trace[]>("/api/traces"),
   getTrace: (id: string) => request<TraceDetail>(`/api/traces/${id}`),
+  exportOtel: (id: string) => request<Record<string, unknown>>(`/api/traces/${id}/otel`),
   deleteTrace: (id: string) => request<{ deleted: boolean }>(`/api/traces/${id}`, { method: "DELETE" }),
+  runDemo: (body: {
+    query: string;
+    customer_id?: string;
+    amount_hint?: number;
+    version_tag?: string;
+    chaos_rules?: Array<{ target_name: string; target_type?: string; fault: string }>;
+  }) =>
+    request<TraceDetail & { chaos_error?: string | null }>("/api/demo/run", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  getDefaultSuite: () => request<EvalSuiteDef>("/api/evals/default-suite"),
+  upsertEvalCase: (c: EvalCaseDef) =>
+    request<EvalSuiteDef>("/api/evals/cases", {
+      method: "POST",
+      body: JSON.stringify({ case: c }),
+    }),
+  deleteEvalCase: (caseId: string) =>
+    request<EvalSuiteDef>(`/api/evals/cases/${encodeURIComponent(caseId)}`, { method: "DELETE" }),
   chaosSweep: (id: string, opts?: { max_rules?: number; persist_forks?: boolean; use_gemini?: boolean }) =>
     request<ChaosSweepResult>(`/api/traces/${id}/chaos-sweep`, {
       method: "POST",
