@@ -99,6 +99,7 @@ class CassetteFixture(BaseModel):
     tokens_in: int = 0
     tokens_out: int = 0
     model: str | None = None
+    chaos_applied: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 

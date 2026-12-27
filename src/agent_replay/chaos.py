@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import json
 import random
+import threading
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -29,6 +30,7 @@ class ChaosInjector:
         self.rules = [r for r in rules if r.enabled]
         self._rng = random.Random(seed)
         self._seen_counts: dict[str, int] = {}
+        self._lock = threading.Lock()
 
     def _matches(self, rule: ChaosRule, name: str, span_type: SpanType, occurrence: int) -> bool:
         if rule.target_name != "*" and rule.target_name != name:
@@ -42,9 +44,10 @@ class ChaosInjector:
         return True
 
     def next_match(self, name: str, span_type: SpanType) -> list[ChaosRule]:
-        occ = self._seen_counts.get(name, 0) + 1
-        self._seen_counts[name] = occ
-        return [r for r in self.rules if self._matches(r, name, span_type, occ)]
+        with self._lock:
+            occ = self._seen_counts.get(name, 0) + 1
+            self._seen_counts[name] = occ
+            return [r for r in self.rules if self._matches(r, name, span_type, occ)]
 
     def apply(self, name: str, span_type: SpanType, output_data: Any) -> ChaosOutcome:
         matched = self.next_match(name, span_type)

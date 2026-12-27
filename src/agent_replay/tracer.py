@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import concurrent.futures
 import contextvars
 import functools
@@ -27,16 +26,42 @@ F = TypeVar("F", bound=Callable[..., Any])
 _MatchStatus = Literal["live", "replay", "override", "fallback"]
 
 
+def _spans_overlapped(a: Span, b: Span) -> bool:
+    """Return True if two recorded spans overlapped in execution time (concurrent siblings)."""
+    a_start, a_end = a.metadata.get("start_offset_ns"), a.metadata.get("end_offset_ns")
+    b_start, b_end = b.metadata.get("start_offset_ns"), b.metadata.get("end_offset_ns")
+    if (
+        isinstance(a_start, (int, float))
+        and isinstance(a_end, (int, float))
+        and isinstance(b_start, (int, float))
+        and isinstance(b_end, (int, float))
+    ):
+        return a_start < b_end and b_start < a_end
+    if a.started_at and a.ended_at and b.started_at and b.ended_at:
+        return a.started_at < b.ended_at and b.started_at < a.ended_at
+    return False
+
+
+def _parent_of_call_path(call_path: str) -> str:
+    idx = call_path.rfind("/")
+    return call_path[:idx] if idx != -1 else ""
+
+
 @dataclass
 class ReplayContext:
     """Cassette replay + time-travel fork controller attached to a trace run.
 
-    Defaults to strict hash matching with NO live fallback:
-    - Changed arguments or missing spans raise `ReplayMissError` (and are tracked so
-      even `except Exception:` inside the agent cannot silently swallow them).
-    - Unused recorded spans fail verification at `trace_run` exit in strict non-fork mode.
-    - Forks match by recorded call path & occurrence (`parent/name#occ`), never shifted live `seq`.
-    - Leaf `agent` spans without children replay strictly with zero live calls.
+    Invariants:
+    - Any span with recorded children (regardless of `span_type`) descends after verifying
+      its own `args_hash` in non-fork strict mode — unless explicitly overridden, in which
+      case its descendants are transitively marked consumed.
+    - Sequential sibling reordering under the same parent raises `ReplayMissError`, while
+      genuinely overlapping concurrent siblings (`asyncio.gather` / `submit_traced`) match
+      by `(parent_path, name, args_hash)` regardless of arrival order.
+    - `span_overrides` matches fork targets by span ID or name before live execution.
+    - Swallowed misses/unreplayable errors fail closed on `trace_run` exit even when masked
+      by another exception.
+    - `with span(...):` context blocks participate cleanly in strict verification.
     """
 
     fixtures: list[Span]
@@ -46,7 +71,10 @@ class ReplayContext:
     fork_from_span_id: str | None = None
     span_overrides: dict[str, Any] = field(default_factory=dict)
     chaos: ChaosInjector | None = None
+    _by_id: dict[str, Span] = field(default_factory=dict, init=False)
+    _children_map: dict[str, list[Span]] = field(default_factory=dict, init=False)
     _by_call_path: dict[str, Span] = field(default_factory=dict, init=False)
+    _by_parent_name_hash: dict[tuple[str, str, str], list[Span]] = field(default_factory=dict, init=False)
     _by_hash: dict[tuple[str, str], list[Span]] = field(default_factory=dict, init=False)
     _by_name: dict[str, list[Span]] = field(default_factory=dict, init=False)
     _cursor_hash: dict[tuple[str, str], int] = field(default_factory=dict, init=False)
@@ -55,6 +83,7 @@ class ReplayContext:
     _ancestor_ids: set[str] = field(default_factory=set, init=False)
     _descendant_ids: set[str] = field(default_factory=set, init=False)
     _concurrent_sibling_ids: set[str] = field(default_factory=set, init=False)
+    _consumed_by_parent: dict[str, list[Span]] = field(default_factory=dict, init=False)
     _target_id: str | None = field(default=None, init=False)
     _target_seq: int | None = field(default=None, init=False)
     _fork_active: bool = field(default=False, init=False)
@@ -65,21 +94,25 @@ class ReplayContext:
 
     def __post_init__(self) -> None:
         ordered = sorted(self.fixtures, key=lambda s: s.seq)
-        by_id: dict[str, Span] = {s.id: s for s in ordered}
-        children_map: dict[str, list[Span]] = {}
+        self._by_id = {s.id: s for s in ordered}
         for sp in ordered:
             if sp.parent_span_id:
                 self._has_children.add(sp.parent_span_id)
-                children_map.setdefault(sp.parent_span_id, []).append(sp)
+                self._children_map.setdefault(sp.parent_span_id, []).append(sp)
             cp = sp.metadata.get("call_path")
             if isinstance(cp, str) and cp:
                 self._by_call_path[cp] = sp
+                self._by_parent_name_hash.setdefault(
+                    (_parent_of_call_path(cp), sp.name, sp.args_hash), []
+                ).append(sp)
             self._by_hash.setdefault((sp.name, sp.args_hash), []).append(sp)
             self._by_name.setdefault(sp.name, []).append(sp)
 
         target: Span | None = None
         if self.fork_from_span_id:
-            target = by_id.get(self.fork_from_span_id)
+            target = self._by_id.get(self.fork_from_span_id)
+            if target is None:
+                raise KeyError(f"Span '{self.fork_from_span_id}' not found in replay fixtures")
         elif self.fork_from_seq is not None:
             target = next((s for s in ordered if s.seq == self.fork_from_seq), None)
             if target is None:
@@ -90,44 +123,27 @@ class ReplayContext:
             self._target_id = target.id
             self._target_seq = target.seq
 
-            # Ancestors must execute live so execution descends to reach the fork target.
             cur_pid = target.parent_span_id
             while cur_pid and cur_pid not in self._ancestor_ids:
                 self._ancestor_ids.add(cur_pid)
-                parent_sp = by_id.get(cur_pid)
+                parent_sp = self._by_id.get(cur_pid)
                 cur_pid = parent_sp.parent_span_id if parent_sp else None
 
-            # Descendants of the fork target always execute live.
-            stack = list(children_map.get(target.id, []))
+            stack = list(self._children_map.get(target.id, []))
             while stack:
                 node = stack.pop()
                 if node.id not in self._descendant_ids:
                     self._descendant_ids.add(node.id)
-                    stack.extend(children_map.get(node.id, []))
+                    stack.extend(self._children_map.get(node.id, []))
 
-            # Detect concurrent siblings (e.g. launched inside the same asyncio.gather).
-            t_start = target.metadata.get("start_offset_ns")
-            t_end = target.metadata.get("end_offset_ns")
             for sp in ordered:
                 if sp.id == target.id or sp.id in self._ancestor_ids or sp.id in self._descendant_ids:
                     continue
                 if sp.parent_span_id != target.parent_span_id:
                     continue
-                s_start = sp.metadata.get("start_offset_ns")
-                s_end = sp.metadata.get("end_offset_ns")
-                if (
-                    isinstance(t_start, (int, float))
-                    and isinstance(t_end, (int, float))
-                    and isinstance(s_start, (int, float))
-                    and isinstance(s_end, (int, float))
-                ):
-                    if s_start < t_end and t_start < s_end:
-                        self._concurrent_sibling_ids.add(sp.id)
-                elif target.ended_at and sp.ended_at and sp.started_at and target.started_at:
-                    if sp.started_at < target.ended_at and target.started_at < sp.ended_at:
-                        self._concurrent_sibling_ids.add(sp.id)
+                if _spans_overlapped(sp, target):
+                    self._concurrent_sibling_ids.add(sp.id)
         elif self.fork_from_seq is not None:
-            # Fork requested past all recorded spans.
             self._fork_active = True
             self._target_seq = self.fork_from_seq
 
@@ -135,18 +151,62 @@ class ReplayContext:
         with self._lock:
             self._recorded_errors.append(message)
 
+    def mark_fork_reached(self) -> None:
+        with self._lock:
+            if self._fork_active:
+                self._fork_reached = True
+
     def _consume(self, sp: Span) -> None:
         self._used_span_ids.add(sp.id)
 
+    def _consume_subtree(self, span_id: str) -> None:
+        stack = [span_id]
+        while stack:
+            sid = stack.pop()
+            if sid not in self._used_span_ids:
+                self._used_span_ids.add(sid)
+                for child in self._children_map.get(sid, []):
+                    stack.append(child.id)
+
+    def _has_override(self, cand: Span, name: str) -> bool:
+        return bool(self.span_overrides and (cand.id in self.span_overrides or name in self.span_overrides))
+
+    def _check_sequential_order(self, parent_key: str, cand: Span) -> None:
+        """Fail if a non-overlapping sequential sibling with higher seq already executed. Caller holds `_lock`."""
+        prior_list = self._consumed_by_parent.get(parent_key, [])
+        for prev in prior_list:
+            if prev.seq > cand.seq and not _spans_overlapped(prev, cand):
+                msg = (
+                    f"Strict replay order violation: span '{cand.name}' (seq={cand.seq}) "
+                    f"executed after non-overlapping sibling '{prev.name}' (seq={prev.seq})."
+                )
+                self._recorded_errors.append(msg)
+                raise ReplayMissError(msg)
+        prior_list.append(cand)
+        self._consumed_by_parent[parent_key] = prior_list
+
     def _find_candidate(self, name: str, args_hash: str, call_path: str) -> tuple[Span | None, bool]:
-        """Return `(candidate_or_none, matched_by_hash_or_path)`. Caller holds `_lock`."""
+        """Return `(candidate_or_none, hash_ok)`. Caller holds `_lock`."""
         if call_path and call_path in self._by_call_path:
             cand = self._by_call_path[call_path]
             if cand.id not in self._used_span_ids:
-                return cand, cand.args_hash == args_hash
-            # Already consumed (e.g. loop/retry outside recorded path): fall through.
+                if cand.args_hash == args_hash or self.mode != "strict_hash":
+                    return cand, cand.args_hash == args_hash
+                # Arrival-order race tolerance strictly for overlapping concurrent siblings!
+                parent_path = _parent_of_call_path(call_path)
+                for alt in self._by_parent_name_hash.get((parent_path, name, args_hash), []):
+                    if alt.id not in self._used_span_ids and _spans_overlapped(cand, alt):
+                        return alt, True
+                return cand, False
 
-        # Legacy fixtures without call_path (or non-matching path in step_index/hybrid).
+        # Fallback: when thread-pool arrival shifted `#0`/`#1` beyond recorded path, check unused concurrent sibling.
+        if call_path and self._by_call_path:
+            parent_path = _parent_of_call_path(call_path)
+            for alt in self._by_parent_name_hash.get((parent_path, name, args_hash), []):
+                if alt.id not in self._used_span_ids:
+                    return alt, True
+
+        # Legacy fixtures without call_path (or step_index / hybrid modes).
         if not self._by_call_path or self.mode in ("step_index", "hybrid"):
             if self.mode in ("strict_hash", "hybrid"):
                 bucket = self._by_hash.get((name, args_hash), [])
@@ -174,15 +234,31 @@ class ReplayContext:
         span_type: SpanType = "tool",
         *,
         call_path: str = "",
+        is_context_span: bool = False,
     ) -> tuple[_MatchStatus, Span | None]:
         """Resolve how a span should execute: live, replay, override, or fallback."""
         with self._lock:
             cand, hash_ok = self._find_candidate(name, args_hash, call_path)
+            parent_key = _parent_of_call_path(call_path) if call_path else (cand.parent_span_id or "" if cand else "")
 
             if cand is not None:
-                # 1. Fork mode: decide using RECORDED fixture ancestry/order, never shifted live `seq` (C9).
+                # 1. Explicit override wins even on fork targets & container spans!
+                if self._has_override(cand, name):
+                    self._consume_subtree(cand.id)
+                    if self._fork_active:
+                        self._fork_reached = True
+                    return "override", cand
+
+                # 2. Fork mode: decide using RECORDED fixture ancestry/order, never shifted live `seq`.
                 if self._fork_active:
                     if cand.id in self._ancestor_ids:
+                        if self.mode == "strict_hash" and not hash_ok and not self.allow_live_fallback:
+                            msg = (
+                                f"Strict replay miss for container span '{name}' (call_path={call_path or 'n/a'}, "
+                                f"expected_hash={cand.args_hash}, got_hash={args_hash}, mode={self.mode})."
+                            )
+                            self._recorded_errors.append(msg)
+                            raise ReplayMissError(msg)
                         self._consume(cand)
                         return "live", None
                     if cand.id == self._target_id or cand.id in self._descendant_ids:
@@ -208,14 +284,16 @@ class ReplayContext:
                         )
                         self._recorded_errors.append(msg)
                         raise ReplayMissError(msg)
-                    self._consume(cand)
+                    if cand.id in self._has_children:
+                        # Replaying a pre-fork container skips its recorded children — mark subtree consumed.
+                        self._consume_subtree(cand.id)
+                    else:
+                        self._consume(cand)
+                    if is_context_span:
+                        return "live", cand
                     return "replay", cand
 
-                # 2. Non-fork replay: descend ONLY into THIS container span if it actually has children (C8).
-                if span_type == "agent" and cand.id in self._has_children:
-                    self._consume(cand)
-                    return "live", None
-
+                # 3. Non-fork strict replay: check hash AND sequential sibling order!
                 if self.mode == "strict_hash" and not hash_ok:
                     if self.allow_live_fallback:
                         return "fallback", None
@@ -227,15 +305,21 @@ class ReplayContext:
                     self._recorded_errors.append(msg)
                     raise ReplayMissError(msg)
 
+                if self.mode == "strict_hash" and not self.allow_live_fallback:
+                    self._check_sequential_order(parent_key, cand)
+
+                # Descend into ANY container span that actually has recorded children (regardless of span_type!).
+                if cand.id in self._has_children or is_context_span:
+                    self._consume(cand)
+                    return "live", cand
+
                 self._consume(cand)
                 return "replay", cand
 
             # No candidate matched this call.
-            # If we are already inside a forked live tail, allow new calls to execute live.
             if self._fork_active and self._fork_reached:
                 return "live", None
 
-            # Legacy callers using fork_from_seq without call_path metadata or fork_from_span_id.
             if (
                 self._fork_active
                 and self._target_id is None
@@ -245,11 +329,7 @@ class ReplayContext:
                 self._fork_reached = True
                 return "live", None
 
-            # Non-fork strict replay fallback lookup by (name, args_hash) for fixtures recorded without call_path.
-            if self.mode in ("strict_hash", "hybrid") and not self._by_call_path:
-                expected = [s.args_hash for s in self._by_name.get(name, [])]
-            else:
-                expected = [s.args_hash for s in self._by_name.get(name, [])]
+            expected = [s.args_hash for s in self._by_name.get(name, [])]
 
         if self.allow_live_fallback:
             return "fallback", None
@@ -328,32 +408,33 @@ def submit_traced(
     *args: Any,
     **kwargs: Any,
 ) -> concurrent.futures.Future[Any]:
-    """Submit a callable to a `ThreadPoolExecutor` while preserving active trace/replay context (C7 fix)."""
+    """Submit a callable to a `ThreadPoolExecutor` while preserving active trace/replay context."""
     ctx = contextvars.copy_context()
     return executor.submit(ctx.run, fn, *args, **kwargs)
 
 
 def record_llm_usage(tokens_in: int = 0, tokens_out: int = 0, model: str | None = None) -> None:
-    """Attach token usage / model metadata to the currently open span without losing it on finish."""
+    """Attach token usage / model metadata to the currently open span (thread-safe)."""
     run = _current_run.get()
     sp = _current_span_obj.get()
-    if sp is not None:
-        sp.tokens_in += tokens_in
-        sp.tokens_out += tokens_out
-        if model:
-            sp.model = model
-        if run:
-            run.store.save_span(sp)
+    if sp is not None and run is not None:
+        with run._lock:
+            sp.tokens_in += tokens_in
+            sp.tokens_out += tokens_out
+            if model:
+                sp.model = model
+        run.store.save_span(sp)
         return
     sid = _current_span_id.get()
     if not run or not sid:
         return
     for row in reversed(run.store.get_spans(run.trace.id)):
         if row.id == sid:
-            row.tokens_in += tokens_in
-            row.tokens_out += tokens_out
-            if model:
-                row.model = model
+            with run._lock:
+                row.tokens_in += tokens_in
+                row.tokens_out += tokens_out
+                if model:
+                    row.model = model
             run.store.save_span(row)
             return
 
@@ -375,8 +456,9 @@ def trace_run(
 ) -> Iterator[Trace]:
     """Create a root trace context for sync or async agent executions.
 
-    In strict replay mode, any swallowed `ReplayMissError` or unexecuted recorded span
-    causes `ReplayVerificationError` to be raised on clean exit (C6 fix).
+    In strict replay mode, any swallowed `ReplayMissError`/`UnreplayableValueError` or
+    unexecuted recorded span causes `ReplayVerificationError` to be raised on exit —
+    even if the agent masked the miss by raising a different exception.
     """
     tr = Trace(
         agent_name=agent_name,
@@ -398,11 +480,11 @@ def trace_run(
     run.emit("trace_start", {"trace_id": tr.id, "agent_name": agent_name, "version_tag": version_tag})
     run_tok = _current_run.set(run)
     span_tok = _current_span_id.set(None)
+    span_obj_tok = _current_span_obj.set(None)
     path_tok = _current_call_path.set("")
     final_status = "ok"
     try:
         yield tr
-        # Fail closed on clean exit if any miss was swallowed or recorded spans were skipped (C6).
         if replay is not None:
             with replay._lock:
                 swallowed = list(replay._recorded_errors)
@@ -425,13 +507,23 @@ def trace_run(
                         f"Strict replay left {len(unused)} recorded call(s) unexecuted: {names}",
                         unused_spans=names,
                     )
-    except BaseException:
+    except BaseException as exc:
         final_status = "error"
+        if replay is not None and not isinstance(exc, (ReplayMissError, UnreplayableValueError)):
+            with replay._lock:
+                swallowed = list(replay._recorded_errors)
+            if swallowed:
+                raise ReplayVerificationError(
+                    f"Replay failed ({len(swallowed)} miss/error(s) masked by {type(exc).__name__}): "
+                    + "; ".join(swallowed),
+                    misses=swallowed,
+                ) from exc
         raise
     finally:
         safe_final = scrub_data(tr.final_output) if tr.final_output is not None else None
         store.finalize_trace_rollups(tr.id, final_status, safe_final, utc_now())
         _current_call_path.reset(path_tok)
+        _current_span_obj.reset(span_obj_tok)
         _current_span_id.reset(span_tok)
         _current_run.reset(run_tok)
 
@@ -443,14 +535,14 @@ def _extract_input(
     *,
     ignore_args: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
-    """Bind ALL arguments including `self`/`cls` so distinct instances/tenants never collide (C2)."""
+    """Bind ALL arguments including `self`/`cls` and drop ONLY top-level `ignore_args` names."""
     try:
         sig = inspect.signature(func)
         bound = sig.bind_partial(*args, **kwargs)
         bound.apply_defaults()
         return {k: v for k, v in bound.arguments.items() if k.lower() not in ignore_args}
     except Exception:
-        return {"args": list(args), "kwargs": dict(kwargs)}
+        return {"args": list(args), "kwargs": {k: v for k, v in kwargs.items() if k.lower() not in ignore_args}}
 
 
 def _emit_span_end(run: _ActiveRun, sp: Span) -> None:
@@ -493,6 +585,7 @@ def _finish_span_with_chaos(
     *,
     encode_typed: bool = True,
 ) -> tuple[Any, str | None]:
+    chaos_mutated = False
     if run.chaos and error is None:
         chaos_out = run.chaos.apply(sp.name, sp.span_type, output_data)
         sp.chaos_applied = list(chaos_out.faults_applied)
@@ -500,8 +593,18 @@ def _finish_span_with_chaos(
             sp.latency_ms += chaos_out.extra_latency_ms
         if chaos_out.raise_error:
             error = chaos_out.raise_error
+            chaos_mutated = True
         elif chaos_out.has_override:
             output_data = chaos_out.override_output
+            chaos_mutated = True
+            # Discard stale pre-chaos typed envelope so mutated chaos output is freshly encoded!
+            sp.metadata.pop("typed_output", None)
+            sp.metadata.pop("unreplayable_type", None)
+            sp.metadata.pop("redacted_output", None)
+            encode_typed = True
+
+    if chaos_mutated and run.replay is not None:
+        run.replay.mark_fork_reached()
 
     clean_out: Any = None
     if output_data is not None:
@@ -523,7 +626,8 @@ def _finish_span_with_chaos(
     sp.error = scrub_text(error) if error is not None else None
     sp.status = "error" if error else "ok"
     sp.latency_ms = round(sp.latency_ms + (time.perf_counter() - t0) * 1000.0, 2)
-    sp.metadata["end_offset_ns"] = run.offset_ns()
+    if "end_offset_ns" not in sp.metadata:
+        sp.metadata["end_offset_ns"] = run.offset_ns()
     sp.ended_at = utc_now()
     run.store.save_span(sp)
     _emit_span_end(run, sp)
@@ -532,7 +636,8 @@ def _finish_span_with_chaos(
 
 def _record_live_exception(run: _ActiveRun, sp: Span, exc: BaseException, t0: float) -> None:
     sp.metadata["recorded_exception"] = encode_exception(exc)
-    sp.metadata["end_offset_ns"] = run.offset_ns()
+    if "end_offset_ns" not in sp.metadata:
+        sp.metadata["end_offset_ns"] = run.offset_ns()
     sp.error = scrub_text(f"{type(exc).__name__}: {exc}")
     sp.status = "error"
     sp.latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -564,8 +669,14 @@ def _begin_decorated_span(
     kwargs: dict[str, Any],
     ignore_args: frozenset[str] = frozenset(),
 ) -> _PreparedSpan:
+    # Filter `ignore_args` ONLY at top-level bound params (never recursively inside nested dicts/models!).
     raw_input = _extract_input(func, args, kwargs, ignore_args=ignore_args)
-    args_hash = canonical_hash(span_name, raw_input, volatile_keys=ignore_args or None, strict_objects=True)
+    try:
+        args_hash = canonical_hash(span_name, raw_input, volatile_keys=None, strict_objects=True)
+    except UnreplayableValueError as exc:
+        if run.replay is not None:
+            run.replay.record_error(str(exc))
+        raise
     clean_input = scrub_data(raw_input)
     seq = run.next_seq()
     parent_id = _current_span_id.get()
@@ -624,19 +735,24 @@ def _resolve_non_live(run: _ActiveRun, prep: _PreparedSpan, default_model: str |
     sp = prep.sp
     if prep.has_override:
         sp.replayed_from_span_id = prep.replayed.id if prep.replayed else "override"
+        if prep.replayed is not None:
+            for tk in ("start_offset_ns", "end_offset_ns"):
+                if tk in prep.replayed.metadata:
+                    sp.metadata[tk] = prep.replayed.metadata[tk]
         out, err = _finish_span_with_chaos(run, sp, prep.override_value, prep.t0)
         if err:
             raise ChaosInjectedError(err)
         return True, out
 
-    if prep.replayed is not None:
+    if prep.mode == "replay" and prep.replayed is not None:
         rec = prep.replayed
         sp.replayed_from_span_id = rec.id
         sp.tokens_in = rec.tokens_in
         sp.tokens_out = rec.tokens_out
         sp.model = rec.model or default_model
         sp.chaos_applied = list(rec.chaos_applied)
-        for k in ("recorded_exception", "typed_output", "unreplayable_type", "redacted_output"):
+        # Preserve original recorded overlap offsets so nested forks still detect concurrent siblings!
+        for k in ("recorded_exception", "typed_output", "unreplayable_type", "redacted_output", "start_offset_ns", "end_offset_ns"):
             if k in rec.metadata:
                 sp.metadata[k] = rec.metadata[k]
 
@@ -687,9 +803,8 @@ def span(
 ) -> Iterator[Span]:
     """Context manager to record a span inside an active `trace_run`.
 
-    Note: Python cannot skip a `with`-block body, so cassette replay requires the
-    `@trace` decorator. `span()` records I/O, token usage, chaos, exceptions, and
-    SSE `span_start` / `span_end` lifecycle events.
+    Participates in strict replay verification (consuming the matching recorded span
+    and verifying `args_hash`), though Python cannot skip the `with`-block body itself.
     """
     run = _current_run.get()
     if not run:
@@ -699,15 +814,24 @@ def span(
     parent_id = _current_span_id.get()
     parent_path = _current_call_path.get()
     call_path = run.next_call_path(parent_path, name)
-    args_hash = canonical_hash(name, input_data)
+    try:
+        args_hash = canonical_hash(name, input_data, strict_objects=True)
+    except UnreplayableValueError as exc:
+        if run.replay is not None:
+            run.replay.record_error(str(exc))
+        raise
     clean_input = scrub_data(input_data)
+    seq = run.next_seq()
+    if run.replay is not None:
+        run.replay.resolve(seq, name, args_hash, span_type, call_path=call_path, is_context_span=True)
     merged_meta = scrub_data(metadata or {})
     merged_meta["call_path"] = call_path
     merged_meta["start_offset_ns"] = run.offset_ns()
+    merged_meta["context_span"] = True
     sp = Span(
         trace_id=run.trace.id,
         parent_span_id=parent_id,
-        seq=run.next_seq(),
+        seq=seq,
         span_type=span_type,
         name=name,
         args_hash=args_hash,
@@ -732,7 +856,7 @@ def span(
             raise ChaosInjectedError(err)
     except ChaosInjectedError:
         raise
-    except Exception as exc:
+    except BaseException as exc:
         _record_live_exception(run, sp, exc, t0)
         raise
     finally:
@@ -768,7 +892,7 @@ def trace(
                     if run.replay is not None:
                         run.replay.record_error(msg)
                     raise UnreplayableValueError(msg)
-                return func(*args, **kwargs)
+                yield from func(*args, **kwargs)
 
             return gen_wrapper  # type: ignore[return-value]
 
@@ -785,11 +909,12 @@ def trace(
                     if run.replay is not None:
                         run.replay.record_error(msg)
                     raise UnreplayableValueError(msg)
-                return func(*args, **kwargs)
+                async for item in func(*args, **kwargs):
+                    yield item
 
             return agen_wrapper  # type: ignore[return-value]
 
-        if asyncio.iscoroutinefunction(func):
+        if inspect.iscoroutinefunction(func):
 
             @functools.wraps(func)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -804,8 +929,8 @@ def trace(
                     return _finalize_live(run, prep, await func(*args, **kwargs), tokens_fn)
                 except ChaosInjectedError:
                     raise
-                except Exception as exc:
-                    if prep.replayed is None:
+                except BaseException as exc:
+                    if prep.mode != "replay":
                         _record_live_exception(run, prep.sp, exc, prep.t0)
                     raise
                 finally:
@@ -826,8 +951,8 @@ def trace(
                 return _finalize_live(run, prep, func(*args, **kwargs), tokens_fn)
             except ChaosInjectedError:
                 raise
-            except Exception as exc:
-                if prep.replayed is None:
+            except BaseException as exc:
+                if prep.mode != "replay":
                     _record_live_exception(run, prep.sp, exc, prep.t0)
                 raise
             finally:

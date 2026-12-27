@@ -491,6 +491,7 @@ class TraceStore:
                 tokens_in=s.tokens_in,
                 tokens_out=s.tokens_out,
                 model=s.model,
+                chaos_applied=list(s.chaos_applied),
                 metadata=scrub_data(s.metadata) if s.metadata else {},
             )
             for s in detail.spans
@@ -546,6 +547,7 @@ class TraceStore:
                 tokens_in=f.tokens_in,
                 tokens_out=f.tokens_out,
                 model=f.model,
+                chaos_applied=list(f.chaos_applied),
                 metadata=dict(f.metadata or {}),
             )
             for f in sorted(cassette.fixtures, key=lambda x: x.seq)
