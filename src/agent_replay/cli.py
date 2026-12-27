@@ -235,7 +235,7 @@ def chaos_sweep_cmd(
     gemini: bool = typer.Option(False, "--gemini"),
     max_rules: int = typer.Option(8, "--max-rules"),
 ) -> None:
-    """Execute generated red-team chaos rules against a trace and print a resilience matrix."""
+    """Preview generated chaos rules against a trace snapshot (does NOT re-run agent code)."""
     from .redteam import generate_redteam_rules
 
     store = TraceStore(db)
@@ -245,10 +245,14 @@ def chaos_sweep_cmd(
         raise typer.Exit(code=1)
 
     suggestions = generate_redteam_rules(detail, use_gemini=gemini)[:max_rules]
-    table = Table(title=f"Chaos Resilience Sweep ({trace_id})")
+    console.print(
+        "[yellow]Snapshot preview only:[/yellow] agent code was NOT re-executed. "
+        "Use `agentreplay run --target module:fn --replay <trace_id> --chaos rules.yaml` to test real retries."
+    )
+    table = Table(title=f"Chaos Snapshot Preview ({trace_id})")
     table.add_column("Fault")
     table.add_column("Target")
-    table.add_column("Verdict")
+    table.add_column("Preview")
     table.add_column("DAG Dist", justify="right")
     table.add_column("Rationale")
 
@@ -264,8 +268,8 @@ def chaos_sweep_cmd(
         )
         d = diff_traces(store, trace_id, forked.trace.id)
         store.delete_trace(forked.trace.id)
-        verdict = "crashed" if forked.trace.status == "error" else ("impacted" if d.output_changed else "resilient")
-        color = "red" if verdict == "crashed" else ("yellow" if verdict == "impacted" else "green")
+        verdict = "error_injected" if forked.trace.status == "error" else ("output_changed" if d.output_changed else "unchanged")
+        color = "red" if verdict == "error_injected" else ("yellow" if verdict == "output_changed" else "dim")
         table.add_row(rule.fault, rule.target_name, f"[{color}]{verdict}[/{color}]", str(d.dag_edit_distance), item["rationale"])
     console.print(table)
 
@@ -276,11 +280,13 @@ def run_external(
     input_json: str = typer.Option("{}", "--input", help="JSON kwargs passed to the target callable."),
     replay_trace_id: Optional[str] = typer.Option(None, "--replay", help="Replay upstream spans from a recorded trace ID."),
     fork_from: Optional[str] = typer.Option(None, "--fork-from", help="Span ID to start live execution from."),
+    replay_mode: str = typer.Option("strict_hash", "--mode", help="Replay mode: strict_hash (default), step_index, or hybrid."),
+    allow_live_fallback: bool = typer.Option(False, "--allow-live-fallback", help="Opt into running live tools on replay misses."),
     chaos_file: Optional[str] = typer.Option(None, "--chaos", help="Path to YAML chaos rules file."),
     version_tag: str = typer.Option("external-run", "--tag"),
     db: str = typer.Option(DEFAULT_DB_PATH, "--db"),
 ) -> None:
-    """Execute, record, replay, or live-fork ANY external Python agent (`module:func`)."""
+    """Execute, record, strictly replay, or live-fork ANY external Python agent (`module:func`)."""
     from .proxy import load_chaos_yaml
     from .runner import run_target_agent
 
@@ -293,6 +299,8 @@ def run_external(
         version_tag=version_tag,
         replay_trace_id=replay_trace_id,
         fork_from_span_id=fork_from,
+        replay_mode=replay_mode,  # type: ignore[arg-type]
+        allow_live_fallback=allow_live_fallback,
         chaos_rules=load_chaos_yaml(chaos_file),
     )
     replayed = sum(1 for s in detail.spans if s.replayed_from_span_id)
@@ -308,9 +316,25 @@ def serve(
     port: int = typer.Option(8000, "--port"),
     db: str = typer.Option(DEFAULT_DB_PATH, "--db"),
     reload: bool = typer.Option(False, "--reload"),
+    insecure_no_auth: bool = typer.Option(
+        False,
+        "--insecure-no-auth",
+        help="Allow binding a non-loopback host without AGENT_REPLAY_API_TOKEN (unsafe on untrusted networks).",
+    ),
 ) -> None:
     """Start the AgentReplay FastAPI backend."""
     import os
+
+    loopback = host in ("127.0.0.1", "localhost", "::1")
+    has_token = bool(os.environ.get("AGENT_REPLAY_API_TOKEN"))
+    allow_env = os.environ.get("AGENT_REPLAY_ALLOW_UNAUTH") == "1"
+    if not loopback and not has_token and not insecure_no_auth and not allow_env:
+        console.print(
+            "[red]Refusing to bind non-loopback host "
+            f"'{host}' without AGENT_REPLAY_API_TOKEN.[/red] "
+            "Set AGENT_REPLAY_API_TOKEN or pass --insecure-no-auth (or AGENT_REPLAY_ALLOW_UNAUTH=1)."
+        )
+        raise typer.Exit(code=1)
 
     os.environ["AGENT_REPLAY_DB"] = db
     uvicorn.run("agent_replay.api:app", host=host, port=port, reload=reload)

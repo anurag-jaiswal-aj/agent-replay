@@ -415,7 +415,7 @@ export function useAgentReplay() {
       const result = await api.chaosSweep(traceId, { max_rules: 8, persist_forks: persistForks, use_gemini: geminiReady });
       setSweep(result);
       if (persistForks) await loadAll();
-      notify(`Chaos sweep complete — resilience ${(result.resilience_score * 100).toFixed(0)}%`);
+      notify(`Snapshot preview ready (${result.total_scenarios} scenarios, ${result.error_injected} errors injected — agent not re-run)`);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Chaos sweep failed");
     } finally {

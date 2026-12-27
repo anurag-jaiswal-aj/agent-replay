@@ -1,4 +1,5 @@
 from ._version import __version__
+from .exceptions import RecordedException, ReplayMissError, UnreplayableValueError
 from .integrations import instrument_httpx_client, wrap_gemini, wrap_openai
 from .models import (
     AssertionResult,
@@ -28,12 +29,15 @@ __all__ = [
     "EvalSuite",
     "JudgeFeedback",
     "MCPProxySession",
+    "RecordedException",
     "ReplayContext",
+    "ReplayMissError",
     "Span",
     "SpanType",
     "Trace",
     "TraceDiff",
     "TraceStore",
+    "UnreplayableValueError",
     "export_otlp_json",
     "ingest_otlp_json",
     "instrument_httpx_client",

@@ -203,7 +203,7 @@ export interface ChaosSweepRow {
   target_name: string;
   fault: string;
   status: "ok" | "error";
-  verdict: "crashed" | "impacted" | "resilient";
+  verdict: "error_injected" | "output_changed" | "unchanged";
   dag_edit_distance: number;
   similarity_score: number;
   output_changed: boolean;
@@ -213,11 +213,12 @@ export interface ChaosSweepRow {
 
 export interface ChaosSweepResult {
   source_trace_id: string;
+  preview_only: boolean;
+  disclaimer: string;
   total_scenarios: number;
-  crashed: number;
-  impacted: number;
-  resilient: number;
-  resilience_score: number;
+  error_injected: number;
+  output_changed: number;
+  unchanged: number;
   matrix: ChaosSweepRow[];
 }
 

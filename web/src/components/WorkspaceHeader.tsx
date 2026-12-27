@@ -59,7 +59,7 @@ export function WorkspaceHeader({
               </svg>
             </span>
             <span className="text-[13.5px] font-semibold tracking-[-0.02em] text-ink">AgentReplay</span>
-            <span className="rounded bg-subtle px-1.5 py-px font-mono text-[10px] font-medium text-ink-subtle">4.1</span>
+            <span className="rounded bg-subtle px-1.5 py-px font-mono text-[10px] font-medium text-ink-subtle">4.2</span>
           </button>
 
           {/* Primary navigation */}

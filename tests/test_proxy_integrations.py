@@ -214,7 +214,9 @@ def test_ingest_chaos_sweep_and_cassette_crud(tmp_path: Path, monkeypatch) -> No
     assert sweep.status_code == 200
     sdata = sweep.json()
     assert sdata["total_scenarios"] == 5
-    assert "resilience_score" in sdata
+    assert sdata["preview_only"] is True
+    assert "error_injected" in sdata and "disclaimer" in sdata
+    assert "resilience_score" not in sdata
     assert len(client.get("/api/traces").json()) == before_count
 
     # Cassette create -> get -> delete lifecycle.

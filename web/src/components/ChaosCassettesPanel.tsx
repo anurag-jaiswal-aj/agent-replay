@@ -5,9 +5,9 @@ import { Download, Trash2 } from "lucide-react";
 import type { Cassette, ChaosSweepResult, Trace } from "@/lib/types";
 
 const VERDICT_STYLE: Record<string, string> = {
-  resilient: "border border-ok-line bg-ok-soft text-ok",
-  impacted: "border border-warn-line bg-warn-soft text-warn",
-  crashed: "border border-err-line bg-err-soft text-err",
+  unchanged: "border border-line bg-subtle text-ink-muted",
+  output_changed: "border border-warn-line bg-warn-soft text-warn",
+  error_injected: "border border-err-line bg-err-soft text-err",
 };
 
 export function ChaosCassettesPanel({
@@ -48,7 +48,7 @@ export function ChaosCassettesPanel({
         <div>
           <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-ink">Chaos &amp; cassettes</h1>
           <p className="mt-0.5 text-[13px] text-ink-muted">
-            Inject generated red-team faults to score resilience, and manage frozen replay cassettes.
+            Snapshot preview of generated fault rules (does not re-run agent code), plus saved replay cassettes.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -84,11 +84,14 @@ export function ChaosCassettesPanel({
 
       {sweep && (
         <div className="space-y-4">
+          <div className="rounded-md border border-warn-line bg-warn-soft px-3.5 py-2 text-xs text-warn">
+            {sweep.disclaimer}
+          </div>
           <div className="grid grid-cols-2 gap-3.5 md:grid-cols-4">
-            <Stat label="Resilience score" value={`${(sweep.resilience_score * 100).toFixed(0)}%`} />
-            <Stat label="Resilient" value={String(sweep.resilient)} color="text-ok" />
-            <Stat label="Impacted" value={String(sweep.impacted)} color="text-warn" />
-            <Stat label="Crashed" value={String(sweep.crashed)} color="text-err" />
+            <Stat label="Scenarios" value={String(sweep.total_scenarios)} />
+            <Stat label="Error injected" value={String(sweep.error_injected)} color="text-err" />
+            <Stat label="Output changed" value={String(sweep.output_changed)} color="text-warn" />
+            <Stat label="Unchanged" value={String(sweep.unchanged)} color="text-ink-muted" />
           </div>
 
           <div className="overflow-hidden rounded-lg border border-line bg-surface shadow-[0_1px_2px_rgba(0,0,0,0.03)]">

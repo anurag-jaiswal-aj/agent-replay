@@ -58,7 +58,8 @@ def run_target_agent(
     replay_trace_id: str | None = None,
     fork_from_span_id: str | None = None,
     chaos_rules: list[ChaosRule] | None = None,
-    replay_mode: ReplayMode = "hybrid",
+    replay_mode: ReplayMode = "strict_hash",
+    allow_live_fallback: bool = False,
     tags: list[str] | None = None,
 ) -> tuple[TraceDetail, Any]:
     """Execute any external sync or async Python agent inside AgentReplay."""
@@ -80,6 +81,7 @@ def run_target_agent(
         replay_ctx = ReplayContext(
             fixtures=base.spans,
             mode=replay_mode,
+            allow_live_fallback=allow_live_fallback,
             fork_from_seq=fork_seq,
             chaos=injector,
         )

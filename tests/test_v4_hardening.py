@@ -169,7 +169,7 @@ def test_v4_health_version(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("AGENT_REPLAY_DB", str(tmp_path / "h.db"))
     close_all_stores()
     client = TestClient(app)
-    assert client.get("/api/health").json()["version"] == "4.1.0"
+    assert client.get("/api/health").json()["version"] == "4.2.0"
     close_all_stores()
 
 

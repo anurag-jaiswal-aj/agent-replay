@@ -16,11 +16,20 @@ import type {
 } from "./types";
 
 const BASE = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
+const API_TOKEN = process.env.NEXT_PUBLIC_API_TOKEN || "";
+
+function authHeaders(extra?: HeadersInit): HeadersInit {
+  return {
+    "Content-Type": "application/json",
+    ...(API_TOKEN ? { Authorization: `Bearer ${API_TOKEN}` } : {}),
+    ...(extra || {}),
+  };
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
     ...init,
-    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+    headers: authHeaders(init?.headers),
     cache: "no-store",
   });
   if (!res.ok) {
@@ -111,7 +120,7 @@ export const api = {
   ): Promise<void> {
     const res = await fetch(`${BASE}/api/playground/stream`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders(),
       body: JSON.stringify(body),
     });
     if (!res.ok || !res.body) {

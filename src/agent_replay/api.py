@@ -1,12 +1,14 @@
-"""AgentReplay FastAPI application — modular routers, pooled SQLite lifespan, strict CORS."""
+"""AgentReplay FastAPI application — local-first flight recorder, replay, and eval API."""
 from __future__ import annotations
 
+import hmac
 import os
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from ._version import __version__
 from .routers import cassettes, evals, playground, traces
@@ -33,18 +35,36 @@ app = FastAPI(
     title="AgentReplay API",
     version=__version__,
     description=(
-        "Production-hardened AI Agent Flight Recorder, Live Gemini Playground, "
-        "Prompt Arena, MCP/HTTP Proxy, OTLP Receiver, Chaos Lab, and Statistical Eval Gate."
+        "Local-first AI agent flight recorder, strict replay engine, OTLP receiver, "
+        "snapshot preview lab, and regression eval API."
     ),
     lifespan=lifespan,
 )
+
+
+@app.middleware("http")
+async def api_token_auth(request: Request, call_next):
+    """Require Bearer or X-API-Key token whenever `AGENT_REPLAY_API_TOKEN` is configured."""
+    if request.method == "OPTIONS" or request.url.path in ("/api/health", "/openapi.json", "/docs", "/redoc"):
+        return await call_next(request)
+
+    expected = os.environ.get("AGENT_REPLAY_API_TOKEN", "")
+    if expected:
+        auth = request.headers.get("authorization", "")
+        bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        provided = bearer or request.headers.get("x-api-key", "").strip()
+        if not provided or not hmac.compare_digest(provided, expected):
+            return JSONResponse(status_code=401, content={"detail": "Missing or invalid API token"})
+
+    return await call_next(request)
+
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization", "X-Requested-With"],
+    allow_headers=["Content-Type", "Authorization", "X-API-Key", "X-Requested-With"],
 )
 
 app.include_router(traces.router)

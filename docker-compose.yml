@@ -3,11 +3,15 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    # Bound to localhost only by default so the API is never exposed to the LAN/internet without auth.
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       AGENT_REPLAY_DB: /data/traces.db
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      # Set AGENT_REPLAY_API_TOKEN before ever binding to 0.0.0.0 or exposing port 8000.
+      AGENT_REPLAY_API_TOKEN: ${AGENT_REPLAY_API_TOKEN:-}
+      AGENT_REPLAY_ALLOW_UNAUTH: ${AGENT_REPLAY_ALLOW_UNAUTH:-1}
     volumes:
       - agentreplay-data:/data
     healthcheck:
@@ -24,7 +28,7 @@ services:
       args:
         NEXT_PUBLIC_API_URL: http://127.0.0.1:8000
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       api:
         condition: service_healthy

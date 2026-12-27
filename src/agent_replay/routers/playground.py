@@ -189,7 +189,7 @@ async def playground_live_fork(body: PlaygroundForkRequest) -> dict[str, Any]:
     injector = ChaosInjector(body.chaos_rules) if body.chaos_rules else None
     replay = ReplayContext(
         fixtures=base.spans,
-        mode="hybrid",
+        mode="strict_hash",
         fork_from_seq=fork_seq,
         span_overrides=body.span_overrides,
         chaos=injector,
@@ -242,7 +242,8 @@ async def playground_arena(body: PromptArenaRequest) -> dict[str, Any]:
     fork_seq = synth_span.seq if synth_span else None
 
     async def _run_variant(label: str, prompt: str, model: str, tag_suffix: str) -> TraceDetail:
-        replay = ReplayContext(fixtures=base.spans, mode="hybrid", fork_from_seq=fork_seq)
+        # Arena intentionally replays upstream plan/tool outputs by step name across prompt variants.
+        replay = ReplayContext(fixtures=base.spans, mode="step_index", fork_from_seq=fork_seq)
         with trace_run(
             "live_research_agent",
             store,

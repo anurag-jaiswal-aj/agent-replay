@@ -30,12 +30,13 @@ jobs:
       - name: Build Python wheel and sdist
         run: uv build
 
-      - name: Seed baseline and run 3-tier eval gate
+      - name: Execute real agent scenarios (strict replay + chaos) and grade results
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           AGENT_REPLAY_DB: .agentreplay/ci.db
         run: |
-          uv run python examples/seed_demo.py --db "$AGENT_REPLAY_DB"
+          rm -f "$AGENT_REPLAY_DB"
+          uv run python examples/run_ci_agent.py --db "$AGENT_REPLAY_DB"
           uv run agentreplay eval examples/eval_suite.yaml --db "$AGENT_REPLAY_DB" --fail-below 0.80 --report eval-report.md
 
       - name: Verify regression gate actually catches and rejects failures

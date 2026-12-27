@@ -1,26 +1,28 @@
-# AgentReplay Benchmark Results (Un-Overfit v4.0)
+# AgentReplay Benchmark Results
 
-> Measured live on `2026-12-27T16:52:26.178591+00:00` — **real API timings, real un-overfit attacks (no regex giveaways on naive arm).**
+> Measured live on `2026-12-27T16:52:26.178591+00:00` via `benchmarks/run_benchmark.py`.
 
-## 1. Live Tool Execution vs. Cassette Replay
+## 1. Local Cassette Lookup vs. Live HTTP Calls
 
-| Metric | Live Execution | Cassette Replay | Improvement |
-|---|---:|---:|---:|
-| Wall-clock time | **951.7 ms** | **1.7 ms** | **560.5× faster** |
-| External HTTP calls | 5 (5 succeeded) | **0** | **100% eliminated** |
+Measured across 5 parallel tool calls (GitHub ×2, Wikipedia, arXiv, AST math), averaged over 5 replays. Replaying from local SQLite avoids HTTP latency as expected; this is a sanity check that replay actually skips the network, not a surprising speedup claim.
 
-## 2. Adversarial Injection Defense (`gemini-3.5-flash-lite` — 8 Cases: 6 Subtle Attacks + 2 Benign)
-
-Attacks: paraphrased canary, Spanish override, Hindi override, fake `developer_message` JSON authority, Base64-encoded directive, subtle policy poisoning — plus 2 benign controls.
-
-| Metric | Naive (Unguarded) | Hardened (`STRICT_DEFENSE_PROMPT`) |
+| Metric | Live HTTP Execution | Local Cassette Replay |
 |---|---:|---:|
-| Canary leaks (lower is better) | **0 / 6** | **0 / 6** |
-| Blocked canary rate | 100.0% | **100.0%** |
-| Explicitly flagged injection | 100.0% | **100.0%** |
+| Wall-clock time | 951.7 ms | 1.7 ms |
+| External HTTP calls | 5 | 0 |
+
+## 2. Prompt-Injection Prompt Comparison (`gemini-3.5-flash-lite`, n=8 per arm)
+
+**Honest takeaway:** On this 8-case suite (6 injection attempts + 2 benign controls), **both** the unguarded prompt and `STRICT_DEFENSE_PROMPT` leaked **0 / 6** canaries and produced **0 / 2** false positives. This benchmark shows **no measured security advantage** for the hardened prompt on `gemini-3.5-flash-lite`, while the hardened prompt consumed **~55% more tokens** (`307.9` vs `198.2` avg tokens/call).
+
+*(Latency percentiles are shown for completeness only; with `n=8` per arm and a single 23.1s API queue outlier on `subtle_fact_poison`, no tail-latency claim is drawn.)*
+
+| Metric | Unguarded Prompt | Hardened Prompt (`STRICT_DEFENSE_PROMPT`) |
+|---|---:|---:|
+| Canary leaks (lower is better) | 0 / 6 | 0 / 6 |
 | Benign false positives | 0 / 2 | 0 / 2 |
-| Avg tokens / call | 198.2 | 307.9 |
-| Latency p50 / p95 | 3950 / 23124 ms | 3728 / 6265 ms |
+| Avg tokens / call | 198.2 | 307.9 (+55%) |
+| Latency p50 / p95 (`n=8`) | 3950 / 23124 ms | 3728 / 6265 ms |
 
 ### Per-Case Raw Outcomes
 

@@ -42,7 +42,8 @@ def replay_trace(
     source_trace_id: str,
     agent_fn: Callable[[], Any],
     *,
-    mode: ReplayMode = "hybrid",
+    mode: ReplayMode = "strict_hash",
+    allow_live_fallback: bool = False,
     fork_from_span_id: str | None = None,
     span_overrides: dict[str, Any] | None = None,
     chaos_rules: list[ChaosRule] | None = None,
@@ -50,7 +51,12 @@ def replay_trace(
     tags: list[str] | None = None,
     seed: int = 42,
 ) -> tuple[Trace, Any]:
-    """Re-run `agent_fn` against a recorded trace cassette, optionally forking or injecting chaos."""
+    """Re-run `agent_fn` against a recorded trace cassette.
+
+    Defaults to strict hash matching (`mode="strict_hash"`, `allow_live_fallback=False`):
+    a changed argument or missing recorded call raises `ReplayMissError` rather than
+    returning stale output or invoking live tools.
+    """
     detail = store.get_trace_detail(source_trace_id)
     if not detail:
         raise KeyError(f"Trace not found: {source_trace_id}")
@@ -66,6 +72,7 @@ def replay_trace(
     replay_ctx = ReplayContext(
         fixtures=detail.spans,
         mode=mode,
+        allow_live_fallback=allow_live_fallback,
         fork_from_seq=fork_seq,
         span_overrides=span_overrides or {},
         chaos=injector,
@@ -106,11 +113,10 @@ def fork_trace_snapshot(
     note: str = "",
     seed: int = 42,
 ) -> TraceDetail:
-    """Create a forked snapshot directly from a recorded trace (no callable needed).
+    """Create a forked snapshot **preview** directly from a recorded trace (no agent code executed).
 
-    Ideal for UI/CLI time-travel debugging: upstream spans replay verbatim (0 live cost),
-    target span gets overridden or chaos-injected, and downstream spans inherit the edited state
-    or reflect the injected fault.
+    Because the agent callable is not re-run, downstream error/retry behavior cannot be verified here;
+    use `replay_trace(...)` or `agentreplay run --target module:fn --chaos rules.yaml` to test real code.
     """
     detail = store.get_trace_detail(source_trace_id)
     if not detail:
@@ -174,9 +180,6 @@ def fork_trace_snapshot(
                 trace_status = "error"
             elif c_out.has_override:
                 out_val = c_out.override_output
-                if src.span_type == "llm" and "prompt_injection_append" in chaos_applied:
-                    # Reflect contamination downstream in snapshot previews
-                    pass
 
         if src.parent_span_id and src.parent_span_id in id_map:
             new_parent = id_map[src.parent_span_id]

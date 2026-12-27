@@ -254,7 +254,11 @@ def chaos_sweep(trace_id: str, body: ChaosSweepRequest | None = None) -> dict[st
             note=item["rationale"],
         )
         d = diff_traces(store, trace_id, forked.trace.id)
-        verdict = "crashed" if forked.trace.status == "error" else ("impacted" if d.output_changed else "resilient")
+        verdict = (
+            "error_injected"
+            if forked.trace.status == "error"
+            else ("output_changed" if d.output_changed else "unchanged")
+        )
 
         fout = forked.trace.final_output
         if forked.trace.status == "error" and forked.spans:
@@ -282,17 +286,21 @@ def chaos_sweep(trace_id: str, body: ChaosSweepRequest | None = None) -> dict[st
             store.delete_trace(forked.trace.id)
         matrix.append(row)
 
-    crashed = sum(1 for r in matrix if r["verdict"] == "crashed")
-    impacted = sum(1 for r in matrix if r["verdict"] == "impacted")
-    resilient = sum(1 for r in matrix if r["verdict"] == "resilient")
-    total = max(len(matrix), 1)
+    error_injected = sum(1 for r in matrix if r["verdict"] == "error_injected")
+    output_changed = sum(1 for r in matrix if r["verdict"] == "output_changed")
+    unchanged = sum(1 for r in matrix if r["verdict"] == "unchanged")
     return {
         "source_trace_id": trace_id,
+        "preview_only": True,
+        "disclaimer": (
+            "Snapshot preview only — agent code was NOT re-executed. "
+            "Use `agentreplay run --target module:fn --replay <trace_id> --chaos rules.yaml` "
+            "to test real retry/recovery behavior."
+        ),
         "total_scenarios": len(matrix),
-        "crashed": crashed,
-        "impacted": impacted,
-        "resilient": resilient,
-        "resilience_score": round((resilient + 0.5 * impacted) / total, 4),
+        "error_injected": error_injected,
+        "output_changed": output_changed,
+        "unchanged": unchanged,
         "matrix": matrix,
     }
 

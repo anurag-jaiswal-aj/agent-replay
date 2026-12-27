@@ -5,12 +5,16 @@ import json
 import re
 from typing import Any
 
+# Match actual credential keys without destroying benign names like `max_tokens`,
+# `token_count`, `tokens_in`, `tokens_out`, `total_tokens`, or `tokenizer`.
 SENSITIVE_KEY_PATTERN = re.compile(
-    r"(api[_-]?key|secret|token|password|passwd|authorization|cookie|credential|private[_-]?key)",
+    r"(?:api[_-]?key|secret|password|passwd|authorization|cookie|credential|private[_-]?key|"
+    r"(?:access|refresh|auth|id|session|bearer|github|slack|csrf|api)[_-]?token|^token$)",
     re.IGNORECASE,
 )
 
 SENSITIVE_VALUE_PATTERNS = [
+    (re.compile(r"([a-zA-Z][a-zA-Z0-9+.\-]*://[^:@/\s]*):([^@/\s]+)@"), r"\1:[REDACTED]@"),
     (re.compile(r"Bearer\s+[A-Za-z0-9._\-]{16,}"), "Bearer [REDACTED]"),
     (re.compile(r"AIza[0-9A-Za-z_\-]{30,}"), "[REDACTED_GEMINI_KEY]"),
     (re.compile(r"AQ\.[0-9A-Za-z_\-]{20,}"), "[REDACTED_GEMINI_KEY]"),
@@ -70,12 +74,16 @@ def normalize_for_hash(value: Any, volatile_keys: set[str] | None = None) -> Any
 
 
 def canonical_hash(name: str, input_data: Any) -> str:
-    """Compute a stable SHA-256 prefix for `(span_name, normalized_input)`."""
+    """Hash raw normalized input with SHA-256 *before* redaction, without storing any secret.
+
+    Distinct inputs differing in `max_tokens`, `api_key`, or URL credentials produce distinct hashes
+    while persisted span inputs remain scrubbed.
+    """
     payload = {
         "name": name,
-        "input": normalize_for_hash(scrub_data(input_data)),
+        "input": normalize_for_hash(input_data),
     }
-    raw = json.dumps(payload, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=True, separators=(",", ":"), default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
