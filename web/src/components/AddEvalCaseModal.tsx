@@ -88,15 +88,15 @@ export function AddEvalCaseModal({
           <div className="space-y-1.5 rounded-lg border border-[#1f2636] bg-[#111622] p-3">
             <label className="flex items-center gap-2 text-slate-200">
               <input type="checkbox" checked={requireNoErrors} onChange={(e) => setRequireNoErrors(e.target.checked)} />
-              <span>Require zero span errors (`no_errors`)</span>
+              <span>Require zero span errors (<code className="text-slate-400">no_errors</code>)</span>
             </label>
             <label className="flex items-center gap-2 text-slate-200">
               <input type="checkbox" checked={requireCitation} onChange={(e) => setRequireCitation(e.target.checked)} />
-              <span>Require policy citation (`citation_required`)</span>
+              <span>Require policy citation (<code className="text-slate-400">citation_required</code>)</span>
             </label>
             <label className="flex items-center gap-2 text-slate-200">
               <input type="checkbox" checked={forbidRefund} onChange={(e) => setForbidRefund(e.target.checked)} />
-              <span>Forbid `issue_refund` tool call</span>
+              <span>Forbid <code className="text-slate-400">issue_refund</code> tool call</span>
             </label>
             {trace.parent_trace_id && (
               <label className="flex items-center justify-between pt-1 text-slate-300">

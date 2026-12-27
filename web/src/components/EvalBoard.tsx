@@ -154,7 +154,7 @@ export function EvalBoard({
             <div className="rounded-xl border border-[#1f2636] bg-[#0d1119] p-4">
               <div className="mb-2 flex items-center justify-between">
                 <div className="text-xs font-semibold text-slate-300">
-                  Configured Suite Cases (`{suite.name}`, {suite.cases.length})
+                  Configured Suite Cases (<code className="text-cyan-300">{suite.name}</code>, {suite.cases.length})
                 </div>
                 <span className="font-mono text-[10px] text-slate-500">gate ≥ {(suite.fail_below * 100).toFixed(0)}%</span>
               </div>

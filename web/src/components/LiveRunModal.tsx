@@ -28,7 +28,7 @@ export function LiveRunModal({
           <div>
             <h2 className="text-sm font-bold text-white">Run Live Demo Agent</h2>
             <p className="text-[11px] text-slate-400">
-              Executes `support_triage_agent` live with async parallel fan-out, secret scrubbing, and policy branching (&gt; \$250 triggers KB-311 manager sign-off).
+              Executes <code className="text-slate-300">support_triage_agent</code> live with async parallel fan-out, secret scrubbing, and policy branching (&gt; $250 triggers KB-311 manager sign-off).
             </p>
           </div>
           <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-[#1a2232] hover:text-white">
