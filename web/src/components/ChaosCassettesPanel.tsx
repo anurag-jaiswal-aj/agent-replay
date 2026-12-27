@@ -1,13 +1,13 @@
 "use client";
 
 import React, { useState } from "react";
-import { Archive, Download, Flame, ShieldAlert, Trash2 } from "lucide-react";
+import { Download, Trash2 } from "lucide-react";
 import type { Cassette, ChaosSweepResult, Trace } from "@/lib/types";
 
 const VERDICT_STYLE: Record<string, string> = {
-  resilient: "bg-emerald-500/15 text-emerald-300 border-emerald-500/35",
-  impacted: "bg-amber-500/15 text-amber-300 border-amber-500/35",
-  crashed: "bg-red-500/15 text-red-300 border-red-500/35",
+  resilient: "bg-emerald-500/10 text-emerald-400",
+  impacted: "bg-amber-500/10 text-amber-400",
+  crashed: "bg-red-500/10 text-red-400",
 };
 
 export function ChaosCassettesPanel({
@@ -44,22 +44,19 @@ export function ChaosCassettesPanel({
 
   return (
     <div className="space-y-4">
-      <div className="rounded-xl border border-[#1f2636] bg-[#0d1119] p-4 space-y-3">
+      <div className="space-y-3 rounded-lg border border-zinc-800/90 bg-[#111113] p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
-              <Flame className="h-4 w-4 text-orange-400" />
-              Automated Chaos Resilience Sweep
-            </h2>
-            <p className="text-xs text-slate-400">
-              Runs every generated red-team fault rule against a recorded trace and scores crash vs. graceful resilience.
+            <h2 className="text-sm font-semibold tracking-[-0.01em] text-zinc-100">Chaos sweep</h2>
+            <p className="mt-0.5 text-xs text-zinc-500">
+              Injects generated red-team faults into a trace and measures resilient vs. crashed outcomes.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={targetId || selectedTraceId}
               onChange={(e) => setTargetId(e.target.value)}
-              className="rounded-lg border border-[#2a3449] bg-[#090c12] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+              className="rounded-md border border-zinc-800 bg-[#0c0c0e] px-2.5 py-1.5 font-mono text-[11px] text-zinc-200 focus:border-zinc-600 focus:outline-none"
             >
               {traces.map((t) => (
                 <option key={t.id} value={t.id}>
@@ -67,64 +64,63 @@ export function ChaosCassettesPanel({
                 </option>
               ))}
             </select>
-            <label className="inline-flex items-center gap-1.5 text-xs text-slate-300">
+            <label className="inline-flex items-center gap-1.5 text-xs text-zinc-400">
               <input
                 type="checkbox"
                 checked={persistForks}
                 onChange={(e) => setPersistForks(e.target.checked)}
-                className="rounded border-slate-600 bg-slate-900"
+                className="rounded border-zinc-700 bg-zinc-900"
               />
               Save forks
             </label>
             <button
               onClick={() => onRunSweep(targetId || selectedTraceId, persistForks)}
               disabled={busy || !(targetId || selectedTraceId)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-orange-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-orange-400 disabled:opacity-50"
+              className="rounded-md bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 transition hover:bg-white disabled:opacity-40"
             >
-              <ShieldAlert className="h-3.5 w-3.5" />
-              {busy ? "Sweeping..." : "Run Chaos Sweep"}
+              {busy ? "Running…" : "Run sweep"}
             </button>
           </div>
         </div>
 
         {sweep && (
-          <div className="space-y-3 pt-2">
-            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-              <Stat label="Resilience Score" value={`${(sweep.resilience_score * 100).toFixed(0)}%`} color="text-cyan-300" />
-              <Stat label="Resilient" value={String(sweep.resilient)} color="text-emerald-300" />
-              <Stat label="Impacted" value={String(sweep.impacted)} color="text-amber-300" />
-              <Stat label="Crashed" value={String(sweep.crashed)} color="text-red-300" />
+          <div className="space-y-3 pt-1">
+            <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
+              <Stat label="Resilience" value={`${(sweep.resilience_score * 100).toFixed(0)}%`} />
+              <Stat label="Resilient" value={String(sweep.resilient)} color="text-emerald-400" />
+              <Stat label="Impacted" value={String(sweep.impacted)} color="text-amber-400" />
+              <Stat label="Crashed" value={String(sweep.crashed)} color="text-red-400" />
             </div>
 
-            <div className="overflow-hidden rounded-lg border border-[#1f2636]">
+            <div className="overflow-hidden rounded-md border border-zinc-800/80">
               <table className="w-full text-left text-xs">
-                <thead className="border-b border-[#1f2636] bg-[#111622] text-[10px] uppercase tracking-wide text-slate-400">
+                <thead className="border-b border-zinc-800 bg-[#0e0e10] text-[10px] uppercase tracking-wide text-zinc-500">
                   <tr>
-                    <th className="px-3 py-2">Verdict</th>
-                    <th className="px-3 py-2">Target Span</th>
-                    <th className="px-3 py-2">Fault</th>
-                    <th className="px-3 py-2">DAG Dist</th>
-                    <th className="px-3 py-2">Outcome</th>
+                    <th className="px-3 py-2 font-medium">Verdict</th>
+                    <th className="px-3 py-2 font-medium">Span</th>
+                    <th className="px-3 py-2 font-medium">Fault</th>
+                    <th className="px-3 py-2 font-medium">Dist</th>
+                    <th className="px-3 py-2 font-medium">Outcome</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#1a2030]">
+                <tbody className="divide-y divide-zinc-800/60">
                   {sweep.matrix.map((row, idx) => (
-                    <tr key={idx} className="hover:bg-[#131926]">
-                      <td className="px-3 py-2.5">
-                        <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] uppercase ${VERDICT_STYLE[row.verdict]}`}>
+                    <tr key={idx} className="hover:bg-zinc-900/40">
+                      <td className="px-3 py-2">
+                        <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] uppercase ${VERDICT_STYLE[row.verdict]}`}>
                           {row.verdict}
                         </span>
                       </td>
-                      <td className="px-3 py-2.5 font-mono text-slate-100">{row.target_name}</td>
-                      <td className="px-3 py-2.5 font-mono text-orange-200">{row.fault}</td>
-                      <td className="px-3 py-2.5 font-mono text-slate-300">{row.dag_edit_distance}</td>
-                      <td className="px-3 py-2.5 text-[11px] text-slate-400">
+                      <td className="px-3 py-2 font-mono text-zinc-200">{row.target_name}</td>
+                      <td className="px-3 py-2 font-mono text-zinc-400">{row.fault}</td>
+                      <td className="px-3 py-2 font-mono text-zinc-400 tabular-nums">{row.dag_edit_distance}</td>
+                      <td className="px-3 py-2 text-[11px] text-zinc-500">
                         <div className="flex items-center justify-between gap-2">
                           <span className="line-clamp-2">{row.summary || row.rationale}</span>
                           {row.fork_trace_id && (
                             <button
                               onClick={() => onInspectFork(row.fork_trace_id!)}
-                              className="shrink-0 rounded border border-cyan-500/40 bg-cyan-500/10 px-2 py-0.5 text-[10px] text-cyan-200 hover:bg-cyan-500/20"
+                              className="shrink-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-zinc-800"
                             >
                               Inspect
                             </button>
@@ -140,42 +136,41 @@ export function ChaosCassettesPanel({
         )}
       </div>
 
-      <div className="rounded-xl border border-[#1f2636] bg-[#0d1119] p-4">
-        <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
-          <Archive className="h-4 w-4 text-cyan-300" />
-          Saved Replay Cassettes ({cassettes.length})
+      <div className="rounded-lg border border-zinc-800/90 bg-[#111113] p-4">
+        <h2 className="text-sm font-semibold tracking-[-0.01em] text-zinc-100">
+          Cassettes <span className="font-mono text-xs font-normal text-zinc-500">{cassettes.length}</span>
         </h2>
-        <p className="mt-0.5 text-xs text-slate-400">
-          Frozen JSON fixture snapshots used for 0-cost deterministic replay in CI or MCP proxy sessions.
+        <p className="mt-0.5 text-xs text-zinc-500">
+          Saved JSON fixtures for deterministic replay in CI or MCP proxy sessions.
         </p>
 
         {cassettes.length === 0 ? (
-          <div className="mt-4 rounded-lg border border-dashed border-[#283146] p-6 text-center text-xs text-slate-500">
-            No cassettes saved yet. Open any trace and click <span className="text-slate-300">Cassette</span> to freeze it.
+          <div className="mt-3 rounded-md border border-dashed border-zinc-800 p-6 text-center text-xs text-zinc-500">
+            No cassettes saved yet. Open any trace and click <span className="text-zinc-300">Save cassette</span>.
           </div>
         ) : (
-          <div className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-2">
+          <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2">
             {cassettes.map((c) => (
-              <div key={c.id} className="rounded-lg border border-[#1f2636] bg-[#111622] p-3">
+              <div key={c.id} className="rounded-md border border-zinc-800/80 bg-[#0c0c0e] p-3">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="truncate font-mono text-xs font-semibold text-white">{c.name}</div>
-                    <div className="mt-0.5 font-mono text-[10px] text-slate-400">
-                      {c.id} · src:{c.source_trace_id} · {c.fixtures.length} fixtures
+                    <div className="truncate font-mono text-xs font-medium text-zinc-200">{c.name}</div>
+                    <div className="mt-0.5 font-mono text-[10px] text-zinc-500 tabular-nums">
+                      {c.id} · {c.source_trace_id} · {c.fixtures.length} fixtures
                     </div>
                   </div>
                   <div className="flex gap-1">
                     <button
                       onClick={() => downloadCassette(c)}
                       title="Download JSON cassette"
-                      className="rounded border border-[#2a3449] bg-[#0b0e15] p-1.5 text-slate-300 hover:bg-[#1a2232]"
+                      className="rounded border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
                     >
                       <Download className="h-3.5 w-3.5" />
                     </button>
                     <button
                       onClick={() => onDeleteCassette(c.id)}
                       title="Delete cassette"
-                      className="rounded border border-red-500/30 bg-red-500/10 p-1.5 text-red-300 hover:bg-red-500/20"
+                      className="rounded border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-500 hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-400"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -190,11 +185,11 @@ export function ChaosCassettesPanel({
   );
 }
 
-function Stat({ label, value, color }: { label: string; value: string; color: string }) {
+function Stat({ label, value, color = "text-zinc-100" }: { label: string; value: string; color?: string }) {
   return (
-    <div className="rounded-lg border border-[#1f2636] bg-[#111622] p-2.5">
-      <div className="text-[10px] uppercase text-slate-400">{label}</div>
-      <div className={`mt-0.5 font-mono text-lg font-semibold ${color}`}>{value}</div>
+    <div className="rounded-md border border-zinc-800/80 bg-[#0c0c0e] p-2.5">
+      <div className="text-[10px] uppercase tracking-wide text-zinc-500">{label}</div>
+      <div className={`mt-0.5 font-mono text-base font-semibold tabular-nums ${color}`}>{value}</div>
     </div>
   );
 }

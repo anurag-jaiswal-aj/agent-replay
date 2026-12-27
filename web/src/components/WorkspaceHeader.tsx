@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { GitFork, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import type { AnalyticsSummary } from "@/lib/types";
 
 export function WorkspaceHeader({
@@ -16,61 +16,72 @@ export function WorkspaceHeader({
   onRefresh: () => void;
 }) {
   return (
-    <header className="sticky top-0 z-20 border-b border-[#1c2333] bg-[#0b0e15]/95 backdrop-blur">
-      <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-5 py-3">
-        <div className="flex items-center gap-3">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300">
-            <GitFork className="h-4 w-4" />
-          </div>
-          <div>
-            <h1 className="flex flex-wrap items-center gap-1.5 text-sm font-bold tracking-tight text-white">
-              <span>AgentReplay</span>
-              <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">v4.1</span>
-              <span
-                className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-medium ${
-                  geminiReady
-                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                    : "border-amber-500/40 bg-amber-500/15 text-amber-300"
-                }`}
-              >
-                <span className={`h-1.5 w-1.5 rounded-full ${geminiReady ? "bg-emerald-400" : "bg-amber-400"}`} />
-                {geminiReady ? "gemini live" : "gemini offline $0"}
-              </span>
-            </h1>
-            <p className="text-[11px] text-slate-400">Live Gemini Agent · Prompt Arena · Time-Travel Debugger · Crash-Test Lab</p>
-          </div>
+    <header className="sticky top-0 z-20 border-b border-zinc-800/80 bg-[#0a0a0b]/90 backdrop-blur">
+      <div className="mx-auto flex h-12 max-w-[1600px] items-center justify-between gap-4 px-5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <svg
+            viewBox="0 0 16 16"
+            className="h-4 w-4 shrink-0 text-zinc-100"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="4" cy="4" r="1.75" />
+            <circle cx="12" cy="4" r="1.75" />
+            <circle cx="8" cy="12" r="1.75" />
+            <path d="M4 5.75v1.5A2.75 2.75 0 0 0 6.75 10h2.5A2.75 2.75 0 0 0 12 7.25v-1.5" />
+          </svg>
+          <span className="text-[13px] font-semibold tracking-[-0.01em] text-zinc-100">AgentReplay</span>
+          <span className="font-mono text-[11px] text-zinc-500">4.1</span>
+          <span className="mx-0.5 h-3.5 w-px bg-zinc-800" aria-hidden="true" />
+          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-zinc-400">
+            <span className={`h-1.5 w-1.5 rounded-full ${geminiReady ? "bg-emerald-500" : "bg-amber-500"}`} />
+            {geminiReady ? "gemini live" : "offline"}
+          </span>
         </div>
 
-        {analytics && (
-          <div className="hidden flex-wrap items-center gap-2 font-mono text-[11px] xl:flex">
-            <Pill label="traces" value={String(analytics.total_traces)} />
-            <Pill label="forks" value={String(analytics.forked_traces)} color="text-cyan-300" />
-            <Pill label="cassettes" value={String(analytics.cassette_count ?? cassetteCount)} color="text-violet-300" />
-            <Pill label="errors" value={String(analytics.error_traces)} color={analytics.error_traces ? "text-red-300" : "text-slate-200"} />
-            <Pill label="tokens" value={String(analytics.total_tokens)} />
-            {typeof analytics.estimated_total_usd === "number" && (
-              <Pill label="est" value={`$${analytics.estimated_total_usd.toFixed(4)}`} color="text-amber-200" />
-            )}
-            <Pill label="engine" value={analytics.engine} color="text-emerald-300" />
-          </div>
-        )}
+        <div className="flex items-center gap-4">
+          {analytics && (
+            <div className="hidden items-center gap-3 font-mono text-[11px] text-zinc-500 tabular-nums lg:flex">
+              <span>
+                <span className="text-zinc-300">{analytics.total_traces}</span> {analytics.total_traces === 1 ? "trace" : "traces"}
+              </span>
+              <span>
+                <span className="text-zinc-300">{analytics.forked_traces}</span> {analytics.forked_traces === 1 ? "fork" : "forks"}
+              </span>
+              <span>
+                <span className="text-zinc-300">{analytics.cassette_count ?? cassetteCount}</span>{" "}
+                {(analytics.cassette_count ?? cassetteCount) === 1 ? "cassette" : "cassettes"}
+              </span>
+              {analytics.error_traces > 0 && (
+                <span>
+                  <span className="text-red-400">{analytics.error_traces}</span> {analytics.error_traces === 1 ? "error" : "errors"}
+                </span>
+              )}
+              <span>
+                <span className="text-zinc-300">{analytics.total_tokens.toLocaleString()}</span> tok
+              </span>
+              {typeof analytics.estimated_total_usd === "number" && (
+                <span>
+                  est <span className="text-zinc-300">${analytics.estimated_total_usd.toFixed(4)}</span>
+                </span>
+              )}
+              <span className="text-zinc-600">{analytics.engine}</span>
+            </div>
+          )}
 
-        <button
-          onClick={onRefresh}
-          className="inline-flex items-center gap-1 rounded-lg border border-[#283146] bg-[#131823] px-2.5 py-1.5 text-xs text-slate-200 hover:bg-[#1c2333]"
-        >
-          <RefreshCw className="h-3.5 w-3.5" /> Refresh
-        </button>
+          <button
+            onClick={onRefresh}
+            className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/80 px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+          >
+            <RefreshCw className="h-3 w-3" />
+            Refresh
+          </button>
+        </div>
       </div>
     </header>
-  );
-}
-
-function Pill({ label, value, color = "text-slate-100" }: { label: string; value: string; color?: string }) {
-  return (
-    <span className="inline-flex items-center gap-1 rounded-md border border-[#1f2636] bg-[#111622] px-2 py-1">
-      <span className="text-slate-500">{label}</span>
-      <span className={color}>{value}</span>
-    </span>
   );
 }

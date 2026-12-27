@@ -1,14 +1,14 @@
 "use client";
 
 import React, { useState } from "react";
-import { Check, Copy, Stethoscope, Swords, X } from "lucide-react";
+import { Check, Copy, X } from "lucide-react";
 import type { DiagnosisResult } from "@/lib/types";
 
 const SEV_STYLE: Record<string, string> = {
-  low: "bg-emerald-500/15 text-emerald-300 border-emerald-500/35",
-  medium: "bg-amber-500/15 text-amber-300 border-amber-500/35",
-  high: "bg-orange-500/20 text-orange-200 border-orange-500/40",
-  critical: "bg-red-500/20 text-red-200 border-red-500/40",
+  low: "bg-emerald-500/10 text-emerald-400",
+  medium: "bg-amber-500/10 text-amber-400",
+  high: "bg-amber-500/15 text-amber-300",
+  critical: "bg-red-500/15 text-red-400",
 };
 
 export function DiagnosisCard({
@@ -28,50 +28,49 @@ export function DiagnosisCard({
   };
 
   return (
-    <div className="space-y-2.5 rounded-xl border border-fuchsia-500/35 bg-[#120e1e] p-3.5 text-xs">
+    <div className="space-y-3 rounded-lg border border-zinc-700/80 bg-[#111113] p-4 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Stethoscope className="h-4 w-4 text-fuchsia-300" />
-          <span className="text-sm font-bold text-white">AI Root-Cause Diagnosis</span>
-          <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] uppercase ${SEV_STYLE[diagnosis.severity]}`}>
+          <span className="text-[13px] font-semibold text-zinc-100">Root-cause diagnosis</span>
+          <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] uppercase ${SEV_STYLE[diagnosis.severity]}`}>
             {diagnosis.severity}
           </span>
-          <span className="rounded bg-fuchsia-500/15 px-1.5 py-0.5 font-mono text-[10px] text-fuchsia-200">
+          <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
             {diagnosis.mode}
             {diagnosis.cached ? " · cached" : ""}
           </span>
         </div>
-        <button onClick={onClose} className="rounded p-1 text-slate-400 hover:bg-[#1e1830] hover:text-white">
+        <button onClick={onClose} className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      <p className="text-sm leading-relaxed text-slate-100">{diagnosis.plain_english_summary}</p>
+      <p className="text-[13px] leading-relaxed text-zinc-200">{diagnosis.plain_english_summary}</p>
 
-      <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-        <div className="rounded-lg border border-[#29203d] bg-[#0b0814] p-2.5">
-          <div className="text-[10px] uppercase text-slate-400">Culprit Step</div>
-          <div className="mt-0.5 font-mono font-semibold text-orange-300">{diagnosis.culprit_span}</div>
-          <div className="mt-1 text-[11px] text-slate-400">{diagnosis.root_cause}</div>
+      <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+        <div className="rounded-md border border-zinc-800/80 bg-[#0c0c0e] p-2.5">
+          <div className="text-[10px] uppercase tracking-wide text-zinc-500">Culprit span</div>
+          <div className="mt-0.5 font-mono font-medium text-amber-300">{diagnosis.culprit_span}</div>
+          <div className="mt-1 text-[11px] text-zinc-400">{diagnosis.root_cause}</div>
         </div>
-        <div className="rounded-lg border border-[#29203d] bg-[#0b0814] p-2.5">
-          <div className="text-[10px] uppercase text-slate-400">Recommended Fix</div>
-          <div className="mt-1 text-[11px] text-emerald-200">{diagnosis.fix_summary}</div>
+        <div className="rounded-md border border-zinc-800/80 bg-[#0c0c0e] p-2.5">
+          <div className="text-[10px] uppercase tracking-wide text-zinc-500">Recommended fix</div>
+          <div className="mt-1 text-[11px] text-zinc-300">{diagnosis.fix_summary}</div>
         </div>
       </div>
 
-      <div className="rounded-lg border border-[#29203d] bg-[#0b0814] p-2.5">
+      <div className="rounded-md border border-zinc-800/80 bg-[#0c0c0e] p-2.5">
         <div className="flex items-center justify-between gap-2">
-          <div className="text-[10px] uppercase text-slate-400">Suggested Python Guardrail</div>
+          <div className="text-[10px] uppercase tracking-wide text-zinc-500">Guardrail snippet</div>
           <button
             onClick={copyGuardrail}
-            className="inline-flex items-center gap-1 rounded border border-[#32274a] bg-[#161026] px-2 py-0.5 text-[10px] text-slate-300 hover:text-white"
+            className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
           >
-            {copied ? <Check className="h-2.5 w-2.5 text-emerald-300" /> : <Copy className="h-2.5 w-2.5" />}
+            {copied ? <Check className="h-2.5 w-2.5 text-emerald-400" /> : <Copy className="h-2.5 w-2.5" />}
             {copied ? "Copied" : "Copy"}
           </button>
         </div>
-        <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-all font-mono text-[10px] text-cyan-200">
+        <pre className="mt-1.5 max-h-24 overflow-auto whitespace-pre-wrap break-all font-mono text-[10px] text-zinc-300">
           {diagnosis.suggested_guardrail_code}
         </pre>
       </div>
@@ -79,9 +78,9 @@ export function DiagnosisCard({
       <div className="flex justify-end">
         <button
           onClick={() => onTestFixInArena(diagnosis.suggested_system_prompt)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-violet-500 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-violet-400"
+          className="rounded-md bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white"
         >
-          <Swords className="h-3.5 w-3.5" /> Test Suggested Prompt in Arena
+          Test prompt in Arena
         </button>
       </div>
     </div>

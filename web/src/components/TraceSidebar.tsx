@@ -41,40 +41,40 @@ export function TraceSidebar({
   });
 
   return (
-    <aside className="flex max-h-[calc(100vh-96px)] flex-col overflow-hidden rounded-xl border border-[#1f2636] bg-[#0d1119]">
-      <div className="space-y-2 border-b border-[#1f2636] p-3">
+    <aside className="flex max-h-[calc(100vh-80px)] flex-col overflow-hidden rounded-lg border border-zinc-800/90 bg-[#111113]">
+      <div className="space-y-2 border-b border-zinc-800/80 p-2.5">
         <input
           value={filter}
           onChange={(e) => onChangeFilter(e.target.value)}
-          placeholder="Filter traces..."
-          className="w-full rounded-lg border border-[#252f44] bg-[#090c12] px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+          placeholder="Filter traces…"
+          className="w-full rounded-md border border-zinc-800 bg-[#0c0c0e] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
         />
         <div className="flex flex-nowrap gap-1 overflow-x-auto">
           {(["all", "live-agent", "ok", "error", "fork", "chaos"] as FilterChip[]).map((c) => (
             <button
               key={c}
               onClick={() => onChangeChip(c)}
-              className={`shrink-0 rounded-md px-1.5 py-0.5 text-[9.5px] font-medium uppercase transition ${
+              className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
                 chip === c
-                  ? "border border-cyan-500/40 bg-cyan-500/20 text-cyan-200"
-                  : "border border-transparent bg-[#141a26] text-slate-400 hover:text-slate-200"
+                  ? "bg-zinc-100 text-zinc-950"
+                  : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-200"
               }`}
             >
-              {c === "live-agent" ? "ai" : c}
+              {c === "live-agent" ? "AI" : c === "ok" ? "OK" : c.charAt(0).toUpperCase() + c.slice(1)}
             </button>
           ))}
         </div>
       </div>
 
-      <div className="flex-1 divide-y divide-[#181e2c] overflow-y-auto">
+      <div className="flex-1 divide-y divide-zinc-800/50 overflow-y-auto">
         {loading ? (
-          <div className="space-y-2 p-3">
-            {[0, 1, 2, 3].map((i) => (
-              <div key={i} className="h-14 animate-pulse rounded-lg bg-[#141a26]" />
+          <div className="space-y-1.5 p-2.5">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <div key={i} className="h-12 animate-pulse rounded-md bg-zinc-900" />
             ))}
           </div>
         ) : filteredTraces.length === 0 ? (
-          <div className="p-4 text-center text-xs text-slate-500">No traces match filter.</div>
+          <div className="p-6 text-center text-xs text-zinc-500">No matching traces.</div>
         ) : (
           filteredTraces.map((tr) => {
             const active = tr.id === selectedTraceId;
@@ -82,39 +82,48 @@ export function TraceSidebar({
               <button
                 key={tr.id}
                 onClick={() => onSelectTrace(tr.id)}
-                className={`w-full px-3 py-2.5 text-left transition ${active ? "bg-cyan-500/10" : "hover:bg-[#131926]"}`}
+                className={`relative w-full px-3 py-2.5 text-left transition ${
+                  active ? "bg-zinc-800/60" : "hover:bg-zinc-900/70"
+                }`}
               >
+                {active && <span className="absolute inset-y-0 left-0 w-0.5 bg-zinc-200" />}
                 <div className="flex items-center justify-between gap-2">
-                  <span className={`truncate font-mono text-xs font-semibold ${tr.parent_trace_id ? "pl-2 text-cyan-200" : "text-white"}`}>
+                  <span
+                    className={`truncate font-mono text-[12px] font-medium ${
+                      tr.parent_trace_id ? "pl-2 text-zinc-300" : "text-zinc-100"
+                    }`}
+                  >
                     {tr.parent_trace_id ? "↳ " : ""}
                     {tr.version_tag}
                   </span>
                   <span
-                    className={`h-2 w-2 shrink-0 rounded-full ${
-                      tr.status === "ok" ? "bg-emerald-400" : tr.status === "error" ? "bg-red-400" : "bg-amber-400"
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      tr.status === "ok"
+                        ? "bg-emerald-500"
+                        : tr.status === "error"
+                          ? "bg-red-500"
+                          : "bg-amber-500"
                     }`}
                   />
                 </div>
-                <div className="mt-0.5 flex items-center gap-2 font-mono text-[10px] text-slate-500">
+                <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[10px] text-zinc-500 tabular-nums">
                   <span>{tr.id}</span>
-                  <span>· {tr.span_count}sp</span>
-                  <span>· {tr.total_tokens_in + tr.total_tokens_out}t</span>
+                  <span>·</span>
+                  <span>{tr.span_count}sp</span>
+                  <span>·</span>
+                  <span>{tr.total_tokens_in + tr.total_tokens_out}t</span>
                 </div>
                 {tr.tags.length > 0 && (
                   <div className="mt-1.5 flex flex-wrap gap-1">
                     {tr.tags.map((tg) => (
                       <span
                         key={tg}
-                        className={`rounded px-1.5 py-0.5 text-[9px] font-medium ${
-                          tg === "live-agent"
-                            ? "bg-emerald-500/20 text-emerald-200"
-                            : tg === "arena"
-                              ? "bg-violet-500/25 text-violet-200"
-                              : tg === "chaos"
-                                ? "bg-orange-500/20 text-orange-300"
-                                : tg === "baseline"
-                                  ? "bg-sky-500/15 text-sky-300"
-                                  : "bg-slate-700/50 text-slate-300"
+                        className={`rounded px-1.5 py-px font-mono text-[9px] ${
+                          tg === "chaos"
+                            ? "bg-amber-500/10 text-amber-400"
+                            : tg === "live-agent"
+                              ? "bg-emerald-500/10 text-emerald-400/90"
+                              : "bg-zinc-800/80 text-zinc-400"
                         }`}
                       >
                         {tg}

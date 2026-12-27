@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Activity, BookmarkPlus, Download, FileCode2, Flame, GitCompare, ShieldCheck, Sparkles, Stethoscope, Swords, Trash2 } from "lucide-react";
+import { BookmarkPlus, Download, FileCode2, GitCompare, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAgentReplay, type Tab } from "@/hooks/useAgentReplay";
 import { WorkspaceHeader } from "@/components/WorkspaceHeader";
@@ -16,20 +16,20 @@ import { EvalBoard } from "@/components/EvalBoard";
 import { ChaosCassettesPanel } from "@/components/ChaosCassettesPanel";
 import { AddEvalCaseModal } from "@/components/AddEvalCaseModal";
 
-const TABS: Array<{ id: Tab; label: string; icon: React.ReactNode }> = [
-  { id: "playground", label: "Live AI Agent", icon: <Sparkles className="h-3.5 w-3.5" /> },
-  { id: "arena", label: "Prompt Arena", icon: <Swords className="h-3.5 w-3.5" /> },
-  { id: "dag", label: "Trace Steps", icon: <Activity className="h-3.5 w-3.5" /> },
-  { id: "diff", label: "Compare Runs", icon: <GitCompare className="h-3.5 w-3.5" /> },
-  { id: "evals", label: "Grades", icon: <ShieldCheck className="h-3.5 w-3.5" /> },
-  { id: "chaos", label: "Crash Lab", icon: <Flame className="h-3.5 w-3.5" /> },
+const TABS: Array<{ id: Tab; label: string }> = [
+  { id: "playground", label: "Playground" },
+  { id: "arena", label: "Arena" },
+  { id: "dag", label: "Traces" },
+  { id: "diff", label: "Diff" },
+  { id: "evals", label: "Evals" },
+  { id: "chaos", label: "Chaos" },
 ];
 
 export default function HomePage() {
   const ar = useAgentReplay();
 
   return (
-    <div className="min-h-screen bg-[#090b10] text-slate-100">
+    <div className="min-h-screen bg-[#0a0a0b] text-zinc-100">
       <WorkspaceHeader
         geminiReady={ar.geminiReady}
         analytics={ar.analytics}
@@ -39,11 +39,11 @@ export default function HomePage() {
 
       {ar.error && (
         <div className="mx-auto mt-3 max-w-[1600px] px-5">
-          <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2 text-xs text-red-200">{ar.error}</div>
+          <div className="rounded-md border border-red-500/30 bg-red-500/10 px-3.5 py-2 text-xs text-red-300">{ar.error}</div>
         </div>
       )}
       {ar.toast && (
-        <div className="fixed bottom-5 right-5 z-50 rounded-lg border border-cyan-500/40 bg-[#0f1623] px-4 py-2 text-xs text-cyan-200 shadow-lg">
+        <div className="fixed bottom-5 right-5 z-50 rounded-md border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-xs text-zinc-100 shadow-lg">
           {ar.toast}
         </div>
       )}
@@ -56,7 +56,7 @@ export default function HomePage() {
         onSave={ar.handleSaveEvalCase}
       />
 
-      <main className="mx-auto grid max-w-[1600px] grid-cols-1 gap-4 overflow-x-hidden px-5 py-4 lg:grid-cols-[268px_minmax(0,1fr)]">
+      <main className="mx-auto grid max-w-[1600px] grid-cols-1 gap-4 overflow-x-hidden px-5 py-4 lg:grid-cols-[260px_minmax(0,1fr)]">
         <TraceSidebar
           traces={ar.traces}
           loading={ar.loading}
@@ -69,30 +69,34 @@ export default function HomePage() {
         />
 
         <section className="min-w-0 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex flex-wrap rounded-xl border border-[#1f2636] bg-[#0d1119] p-1 text-xs">
-              {TABS.map((t) => (
-                <button
-                  key={t.id}
-                  onClick={() => ar.setTab(t.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium transition ${
-                    ar.tab === t.id ? "bg-cyan-500/20 text-cyan-200" : "text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  {t.icon}
-                  {t.label}
-                </button>
-              ))}
-            </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/90">
+            <nav className="flex items-center gap-1" aria-label="Workspace views">
+              {TABS.map((t) => {
+                const active = ar.tab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    onClick={() => ar.setTab(t.id)}
+                    className={`-mb-px border-b-2 px-3 py-2 text-[12px] font-medium transition ${
+                      active
+                        ? "border-zinc-100 text-zinc-100"
+                        : "border-transparent text-zinc-500 hover:border-zinc-700 hover:text-zinc-200"
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                );
+              })}
+            </nav>
 
             {ar.detail && ar.tab === "dag" && (
-              <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
+              <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
                 <button
                   onClick={ar.handleDiagnose}
                   disabled={ar.busy}
-                  className="inline-flex items-center gap-1 rounded-md border border-fuchsia-500/40 bg-fuchsia-500/15 px-2.5 py-1 text-[11px] font-medium text-fuchsia-200 hover:bg-fuchsia-500/25 disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800 disabled:opacity-50"
                 >
-                  <Stethoscope className="h-3 w-3" /> Diagnose (AI)
+                  Diagnose
                 </button>
                 {ar.detail.trace.parent_trace_id && (
                   <button
@@ -101,35 +105,35 @@ export default function HomePage() {
                       ar.setCandidateId(ar.detail!.trace.id);
                       ar.setTab("diff");
                     }}
-                    className="rounded-md border border-cyan-500/40 bg-cyan-500/10 px-2 py-1 text-[11px] text-cyan-200 hover:bg-cyan-500/20"
+                    className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
                   >
-                    Diff vs Parent
+                    <GitCompare className="h-3 w-3" /> Diff parent
                   </button>
                 )}
                 <button
                   onClick={() => ar.setEvalModalOpen(true)}
-                  className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-300 hover:bg-emerald-500/20"
+                  className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
                 >
-                  <BookmarkPlus className="h-3 w-3" /> Add Eval
+                  <BookmarkPlus className="h-3 w-3" /> Save eval
                 </button>
                 <a
                   href={api.reportUrl(ar.detail.trace.id)}
-                  title="Download shareable HTML report"
-                  className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2 py-1 text-[11px] text-sky-200 hover:bg-sky-500/20"
+                  title="Download HTML report"
+                  className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
                 >
                   <FileCode2 className="h-3 w-3" /> HTML
                 </a>
                 <button
                   onClick={ar.handleDownloadOtel}
-                  title="Export OpenTelemetry OTLP/JSON"
-                  className="inline-flex items-center gap-1 rounded-md border border-violet-500/35 bg-violet-500/10 px-2 py-1 text-[11px] text-violet-200 hover:bg-violet-500/20"
+                  title="Export OTLP/JSON"
+                  className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
                 >
                   <Download className="h-3 w-3" /> OTLP
                 </button>
                 <button
                   onClick={() => ar.handleDeleteTrace(ar.detail!.trace.id)}
                   title="Delete trace"
-                  className="inline-flex items-center gap-1 rounded-md border border-red-500/30 bg-red-500/10 px-2 py-1 text-[11px] text-red-300 hover:bg-red-500/20"
+                  className="inline-flex items-center rounded-md border border-zinc-800 bg-zinc-900 p-1 text-zinc-500 transition hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-400"
                 >
                   <Trash2 className="h-3 w-3" />
                 </button>
@@ -149,7 +153,7 @@ export default function HomePage() {
                 ar.setChatTurns([]);
                 ar.setChatSessionId("");
                 ar.setLiveEvents([]);
-                ar.notify("Started fresh conversation thread");
+                ar.notify("Started new thread");
               }}
               onOpenDag={(id) => ar.selectTrace(id, true)}
               onSendToArena={(id) => {
@@ -173,7 +177,7 @@ export default function HomePage() {
 
           {ar.tab === "dag" && (
             <div className="space-y-4">
-              <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
+              <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_356px]">
                 <div className="min-w-0 space-y-3">
                   <TraceDAG
                     traceKey={ar.detail?.trace.id}
@@ -182,22 +186,22 @@ export default function HomePage() {
                     onSelectSpan={ar.setSelectedSpan}
                   />
                   {ar.detail && (
-                    <div className="rounded-xl border border-[#1f2636] bg-[#0d1119] p-3">
+                    <div className="rounded-lg border border-zinc-800/90 bg-[#111113] p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                          Final Answer ({ar.detail.trace.agent_name})
+                        <span className="text-[11px] font-medium text-zinc-400">
+                          Output · <span className="font-mono text-zinc-300">{ar.detail.trace.agent_name}</span>
                         </span>
-                        <div className="flex items-center gap-2 font-mono text-[10px]">
+                        <div className="flex items-center gap-2.5 font-mono text-[10px] tabular-nums">
                           {ar.detail.cost && (
-                            <span className="text-emerald-300">
-                              est. ${ar.detail.cost.estimated_usd.toFixed(5)} ($0 free tier)
+                            <span className="text-zinc-400">
+                              est. ${ar.detail.cost.estimated_usd.toFixed(5)}
                               {ar.detail.cost.replayed_spans > 0 ? ` · ${ar.detail.cost.replayed_spans} replayed` : ""}
                             </span>
                           )}
-                          <span className="text-slate-500">{ar.detail.trace.id}</span>
+                          <span className="text-zinc-600">{ar.detail.trace.id}</span>
                         </div>
                       </div>
-                      <pre className="mt-1.5 max-h-36 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-[#090c12] p-2.5 text-[11px] text-slate-200">
+                      <pre className="mt-2 max-h-36 overflow-auto whitespace-pre-wrap break-all rounded-md border border-zinc-800/70 bg-[#0c0c0e] p-2.5 text-[11px] text-zinc-300">
                         {JSON.stringify(ar.detail.trace.final_output ?? null, null, 2)}
                       </pre>
                     </div>

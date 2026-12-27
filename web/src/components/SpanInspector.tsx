@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Archive, Flame, GitFork, ShieldAlert } from "lucide-react";
+import { Archive, GitFork, ShieldAlert } from "lucide-react";
 import type { RedTeamSuggestion, Span } from "@/lib/types";
 
 const CHAOS_OPTIONS = [
@@ -43,23 +43,23 @@ export function SpanInspector({
 
   if (!span) {
     return (
-      <div className="flex h-[520px] min-w-0 flex-col items-center justify-center rounded-xl border border-[#1f2636] bg-[#0d1119] p-6 text-center text-sm text-slate-400">
-        Select any span node in the DAG to inspect scrubbed I/O, edit outputs, inject chaos, or time-travel fork.
+      <div className="flex h-[520px] min-w-0 flex-col items-center justify-center rounded-lg border border-zinc-800/90 bg-[#111113] p-6 text-center text-xs text-zinc-500">
+        Select a span node to inspect I/O, edit output, inject chaos, or fork.
       </div>
     );
   }
 
   return (
-    <div className="flex h-[520px] min-w-0 flex-col overflow-hidden rounded-xl border border-[#1f2636] bg-[#0d1119]">
-      <div className="space-y-2 border-b border-[#1f2636] px-4 py-2.5">
+    <div className="flex h-[520px] min-w-0 flex-col overflow-hidden rounded-lg border border-zinc-800/90 bg-[#111113]">
+      <div className="space-y-2 border-b border-zinc-800/80 px-3.5 py-2.5">
         <div className="min-w-0">
-          <div className="truncate font-mono text-sm font-semibold text-white">{span.name}</div>
-          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-slate-400">
+          <div className="truncate font-mono text-[13px] font-medium text-zinc-100">{span.name}</div>
+          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-zinc-500">
             <span>{span.id}</span>
             <span>·</span>
             <span>{span.span_type}</span>
             <span>·</span>
-            <span>hash:{span.args_hash.slice(0, 8)}</span>
+            <span>{span.args_hash.slice(0, 8)}</span>
           </div>
         </div>
         <div className="flex items-center gap-1.5">
@@ -67,68 +67,68 @@ export function SpanInspector({
             onClick={onExportCassette}
             disabled={busy}
             title="Export trace cassette JSON"
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#2a3347] bg-[#141a26] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-[#1d2536] disabled:opacity-50"
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50"
           >
-            <Archive className="h-3 w-3" /> Save Cassette
+            <Archive className="h-3 w-3" /> Save cassette
           </button>
           <button
             onClick={onGenerateRedteam}
             disabled={busy}
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-orange-500/40 bg-orange-500/15 px-2.5 py-1 text-[11px] text-orange-200 hover:bg-orange-500/25 disabled:opacity-50"
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300 transition hover:border-amber-500/40 hover:bg-amber-500/10 hover:text-amber-300 disabled:opacity-50"
           >
-            <ShieldAlert className="h-3 w-3" /> Red-Team
+            <ShieldAlert className="h-3 w-3" /> Red-team
           </button>
         </div>
       </div>
 
       <div className="flex-1 space-y-3 overflow-y-auto p-3.5 text-xs">
-        <div className="grid grid-cols-3 gap-2">
-          <div className="rounded-lg border border-[#1f2636] bg-[#111622] p-2">
-            <div className="text-[10px] uppercase text-slate-400">Latency</div>
-            <div className="mt-0.5 font-mono text-xs font-semibold text-slate-100">{span.latency_ms.toFixed(1)} ms</div>
+        <div className="grid grid-cols-3 gap-2 font-mono tabular-nums">
+          <div className="rounded-md border border-zinc-800/80 bg-[#0c0c0e] p-2">
+            <div className="font-sans text-[10px] text-zinc-500">Latency</div>
+            <div className="mt-0.5 text-xs text-zinc-200">{span.latency_ms.toFixed(1)} ms</div>
           </div>
-          <div className="rounded-lg border border-[#1f2636] bg-[#111622] p-2">
-            <div className="text-[10px] uppercase text-slate-400">Tokens</div>
-            <div className="mt-0.5 font-mono text-xs font-semibold text-slate-100">{span.tokens_in + span.tokens_out}</div>
+          <div className="rounded-md border border-zinc-800/80 bg-[#0c0c0e] p-2">
+            <div className="font-sans text-[10px] text-zinc-500">Tokens</div>
+            <div className="mt-0.5 text-xs text-zinc-200">{span.tokens_in + span.tokens_out}</div>
           </div>
-          <div className="rounded-lg border border-[#1f2636] bg-[#111622] p-2">
-            <div className="text-[10px] uppercase text-slate-400">Mode</div>
-            <div className="mt-0.5 font-mono text-xs font-semibold text-cyan-300">
+          <div className="rounded-md border border-zinc-800/80 bg-[#0c0c0e] p-2">
+            <div className="font-sans text-[10px] text-zinc-500">Mode</div>
+            <div className={`mt-0.5 text-xs ${span.replayed_from_span_id ? "text-sky-400" : "text-zinc-200"}`}>
               {span.replayed_from_span_id ? "replayed" : "live"}
             </div>
           </div>
         </div>
 
         {span.error && (
-          <div className="break-words rounded-lg border border-red-500/40 bg-red-500/10 p-2 font-mono text-[11px] text-red-200">
+          <div className="break-words rounded-md border border-red-500/30 bg-red-500/10 p-2 font-mono text-[11px] text-red-300">
             {span.error}
           </div>
         )}
 
         <div>
-          <div className="mb-1 text-[11px] font-medium text-slate-300">Input (Secrets Scrubbed)</div>
-          <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-[#1f2636] bg-[#080a0f] p-2 text-[10px] text-slate-300">
+          <div className="mb-1 text-[11px] font-medium text-zinc-400">Input (scrubbed)</div>
+          <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-md border border-zinc-800/80 bg-[#0c0c0e] p-2 text-[10px] text-zinc-300">
             {JSON.stringify(span.input_data ?? null, null, 2)}
           </pre>
         </div>
 
         <div>
           <div className="mb-1 flex items-center justify-between gap-2">
-            <span className="text-[11px] font-medium text-slate-300">Output Override JSON</span>
-            <span className="text-[10px] text-slate-500">Upstream = 0 API cost</span>
+            <span className="text-[11px] font-medium text-zinc-400">Output override</span>
+            <span className="font-mono text-[10px] text-zinc-600">JSON</span>
           </div>
           <textarea
             value={overrideJson}
             onChange={(e) => setOverrideJson(e.target.value)}
             rows={4}
-            className="w-full rounded-lg border border-[#252f44] bg-[#080a0f] p-2 font-mono text-[10px] text-emerald-200 focus:border-cyan-400 focus:outline-none"
+            className="w-full rounded-md border border-zinc-800 bg-[#0c0c0e] p-2 font-mono text-[10px] text-zinc-200 focus:border-zinc-600 focus:outline-none"
           />
         </div>
 
         {redteamSuggestions.length > 0 && (
-          <div className="space-y-2">
-            <div className="text-[11px] font-semibold text-orange-300">
-              Suggested Red-Team Faults ({redteamSuggestions.length})
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-medium text-zinc-400">
+              Suggested faults ({redteamSuggestions.length})
             </div>
             {[...redteamSuggestions]
               .sort((a, b) => Number(b.title.includes("[Gemini Red-Team]")) - Number(a.title.includes("[Gemini Red-Team]")))
@@ -137,28 +137,24 @@ export function SpanInspector({
                 return (
                   <div
                     key={i}
-                    className={`rounded-lg border p-2.5 ${
+                    className={`rounded-md border p-2 ${
                       isGemini
-                        ? "border-violet-500/40 bg-violet-500/10"
-                        : "border-orange-500/25 bg-orange-500/5"
+                        ? "border-amber-500/30 bg-amber-500/[0.04]"
+                        : "border-zinc-800/80 bg-[#0c0c0e]"
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className={`font-medium ${isGemini ? "text-violet-200" : "text-orange-200"}`}>
+                      <span className={`text-[11px] font-medium ${isGemini ? "text-amber-300" : "text-zinc-200"}`}>
                         {rt.title}
                       </span>
                       <button
                         onClick={() => setFault(rt.rule.fault)}
-                        className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${
-                          isGemini
-                            ? "bg-violet-500/25 text-violet-100 hover:bg-violet-500/35"
-                            : "bg-orange-500/20 text-orange-200 hover:bg-orange-500/30"
-                        }`}
+                        className="shrink-0 rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 text-[10px] text-zinc-200 hover:bg-zinc-800"
                       >
                         Use
                       </button>
                     </div>
-                    <p className="mt-1 text-[11px] text-slate-400">{rt.rationale}</p>
+                    <p className="mt-1 text-[11px] leading-snug text-zinc-500">{rt.rationale}</p>
                   </div>
                 );
               })}
@@ -166,15 +162,12 @@ export function SpanInspector({
         )}
       </div>
 
-      <div className="shrink-0 space-y-2 border-t border-[#1f2636] bg-[#111622] px-3.5 py-3">
-        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-cyan-200">
-          <Flame className="h-3.5 w-3.5 text-orange-400" />
-          Time-Travel Fork &amp; Chaos Injector
-        </div>
+      <div className="shrink-0 space-y-2 border-t border-zinc-800/80 bg-[#0e0e10] px-3.5 py-3">
+        <div className="text-[11px] font-medium text-zinc-400">Fork &amp; chaos</div>
         <select
           value={fault}
           onChange={(e) => setFault(e.target.value)}
-          className="w-full rounded-lg border border-[#2a3449] bg-[#090c12] px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+          className="w-full rounded-md border border-zinc-800 bg-[#0c0c0e] px-2.5 py-1.5 text-xs text-zinc-200 focus:border-zinc-600 focus:outline-none"
         >
           {CHAOS_OPTIONS.map((opt) => (
             <option key={opt.value} value={opt.value}>
@@ -185,16 +178,16 @@ export function SpanInspector({
         <input
           value={versionTag}
           onChange={(e) => setVersionTag(e.target.value)}
-          placeholder="Fork version tag"
-          className="w-full rounded-lg border border-[#2a3449] bg-[#090c12] px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+          placeholder="Fork tag"
+          className="w-full rounded-md border border-zinc-800 bg-[#0c0c0e] px-2.5 py-1.5 font-mono text-xs text-zinc-200 focus:border-zinc-600 focus:outline-none"
         />
         <button
           onClick={() => onFork({ fault, overrideJson, versionTag })}
           disabled={busy}
-          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-cyan-500 px-3 py-2 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:opacity-50"
+          className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 transition hover:bg-white disabled:opacity-40"
         >
           <GitFork className="h-3.5 w-3.5" />
-          {busy ? "Forking..." : "Fork Trace from This Span"}
+          {busy ? "Forking…" : "Fork from span"}
         </button>
       </div>
     </div>

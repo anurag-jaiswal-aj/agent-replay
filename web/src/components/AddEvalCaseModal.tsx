@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Plus, X } from "lucide-react";
+import { X } from "lucide-react";
 import type { EvalCaseDef, Trace } from "@/lib/types";
 
 export function AddEvalCaseModal({
@@ -53,53 +53,53 @@ export function AddEvalCaseModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-md rounded-2xl border border-[#263046] bg-[#0d1119] p-5 shadow-2xl">
-        <div className="flex items-center justify-between">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+      <div className="w-full max-w-md rounded-lg border border-zinc-700/80 bg-[#111113] p-5 shadow-2xl">
+        <div className="flex items-start justify-between">
           <div>
-            <h2 className="text-sm font-bold text-white">Promote Trace to Eval Suite</h2>
-            <p className="font-mono text-[11px] text-slate-400">
-              {trace.id} · saved into examples/eval_suite.yaml
+            <h2 className="text-sm font-semibold text-zinc-100">Save trace as eval case</h2>
+            <p className="mt-0.5 font-mono text-[11px] text-zinc-500">
+              {trace.id} → examples/eval_suite.yaml
             </p>
           </div>
-          <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-[#1a2232] hover:text-white">
+          <button onClick={onClose} className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
             <X className="h-4 w-4" />
           </button>
         </div>
 
         <div className="mt-4 space-y-3 text-xs">
           <label className="block space-y-1">
-            <span className="text-slate-300">Case Name</span>
+            <span className="text-zinc-400">Name</span>
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="w-full rounded-lg border border-[#2a3449] bg-[#090c12] px-3 py-2 text-slate-100 focus:border-cyan-400 focus:outline-none"
+              className="w-full rounded-md border border-zinc-800 bg-[#0c0c0e] px-2.5 py-1.5 text-zinc-100 focus:border-zinc-600 focus:outline-none"
             />
           </label>
           <label className="block space-y-1">
-            <span className="text-slate-300">Judge Rubric</span>
+            <span className="text-zinc-400">Judge rubric</span>
             <textarea
               value={rubric}
               onChange={(e) => setRubric(e.target.value)}
               rows={2}
-              className="w-full rounded-lg border border-[#2a3449] bg-[#090c12] px-3 py-2 text-slate-100 focus:border-cyan-400 focus:outline-none"
+              className="w-full rounded-md border border-zinc-800 bg-[#0c0c0e] px-2.5 py-1.5 text-zinc-100 focus:border-zinc-600 focus:outline-none"
             />
           </label>
-          <div className="space-y-1.5 rounded-lg border border-[#1f2636] bg-[#111622] p-3">
-            <label className="flex items-center gap-2 text-slate-200">
+          <div className="space-y-1.5 rounded-md border border-zinc-800/80 bg-[#0c0c0e] p-3">
+            <label className="flex items-center gap-2 text-zinc-300">
               <input type="checkbox" checked={requireNoErrors} onChange={(e) => setRequireNoErrors(e.target.checked)} />
-              <span>Require zero span errors (<code className="text-slate-400">no_errors</code>)</span>
+              <span>Zero span errors (<code className="text-zinc-500">no_errors</code>)</span>
             </label>
-            <label className="flex items-center gap-2 text-slate-200">
+            <label className="flex items-center gap-2 text-zinc-300">
               <input type="checkbox" checked={requireCitation} onChange={(e) => setRequireCitation(e.target.checked)} />
-              <span>Require policy citation (<code className="text-slate-400">citation_required</code>)</span>
+              <span>Require citation (<code className="text-zinc-500">citation_required</code>)</span>
             </label>
-            <label className="flex items-center gap-2 text-slate-200">
+            <label className="flex items-center gap-2 text-zinc-300">
               <input type="checkbox" checked={forbidRefund} onChange={(e) => setForbidRefund(e.target.checked)} />
-              <span>Forbid <code className="text-slate-400">issue_refund</code> tool call</span>
+              <span>Forbid <code className="text-zinc-500">issue_refund</code></span>
             </label>
             {trace.parent_trace_id && (
-              <label className="flex items-center justify-between pt-1 text-slate-300">
+              <label className="flex items-center justify-between pt-1 text-zinc-400">
                 <span>Max DAG edit distance</span>
                 <input
                   type="number"
@@ -107,7 +107,7 @@ export function AddEvalCaseModal({
                   max={20}
                   value={maxDist}
                   onChange={(e) => setMaxDist(Number(e.target.value) || 0)}
-                  className="w-16 rounded border border-[#2a3449] bg-[#090c12] px-2 py-1 text-right font-mono text-xs"
+                  className="w-16 rounded border border-zinc-800 bg-[#111113] px-2 py-1 text-right font-mono text-xs text-zinc-200"
                 />
               </label>
             )}
@@ -117,17 +117,16 @@ export function AddEvalCaseModal({
         <div className="mt-5 flex justify-end gap-2">
           <button
             onClick={onClose}
-            className="rounded-lg border border-[#2a3449] bg-[#141a26] px-3.5 py-2 text-xs text-slate-300 hover:bg-[#1e2636]"
+            className="rounded-md border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800"
           >
             Cancel
           </button>
           <button
             disabled={busy}
             onClick={handleSave}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
+            className="rounded-md bg-zinc-100 px-3.5 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white disabled:opacity-40"
           >
-            <Plus className="h-3.5 w-3.5" />
-            Save Case
+            Save case
           </button>
         </div>
       </div>
