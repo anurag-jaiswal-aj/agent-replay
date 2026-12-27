@@ -1,7 +1,7 @@
 # AgentReplay v4.1
 
 [![Eval Gate](https://github.com/anurag-jaiswal-aj/agent-replay/actions/workflows/eval-gate.yml/badge.svg)](https://github.com/anurag-jaiswal-aj/agent-replay/actions/workflows/eval-gate.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-cyan.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-cyan.svg)](https://github.com/anurag-jaiswal-aj/agent-replay/blob/main/LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)
 ![Next.js 15](https://img.shields.io/badge/Next.js-15.5-000000.svg)
 
@@ -13,17 +13,17 @@
 
 | Live AI Agent (Real-Time SSE + Prompt Injection Caught) | Prompt & Model Arena (Replay Tools \$0 + A/B Judge) |
 |---|---|
-| ![Live AI Agent Playground](docs/screenshots/live-playground-sse.png) | ![Prompt and Model Arena](docs/screenshots/prompt-arena.png) |
+| ![Live AI Agent Playground](https://raw.githubusercontent.com/anurag-jaiswal-aj/agent-replay/main/docs/screenshots/live-playground-sse.png) | ![Prompt and Model Arena](https://raw.githubusercontent.com/anurag-jaiswal-aj/agent-replay/main/docs/screenshots/prompt-arena.png) |
 
 | Visual Diff DAG (Trajectory Edit Distance) | Trace Steps & Pinned Time-Travel Fork |
 |---|---|
-| ![Visual Diff DAG](docs/screenshots/visual-diff-dag.png) | ![Trace Steps and Fork Inspector](docs/screenshots/trace-dag-fork.png) |
+| ![Visual Diff DAG](https://raw.githubusercontent.com/anurag-jaiswal-aj/agent-replay/main/docs/screenshots/visual-diff-dag.png) | ![Trace Steps and Fork Inspector](https://raw.githubusercontent.com/anurag-jaiswal-aj/agent-replay/main/docs/screenshots/trace-dag-fork.png) |
 
 ---
 
 ## Verified Benchmark Results
 
-Measured live via [`benchmarks/run_benchmark.py`](benchmarks/run_benchmark.py) — full breakdown in [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md):
+Measured live via [`benchmarks/run_benchmark.py`](https://github.com/anurag-jaiswal-aj/agent-replay/blob/main/benchmarks/run_benchmark.py) — full breakdown in [`benchmarks/RESULTS.md`](https://github.com/anurag-jaiswal-aj/agent-replay/blob/main/benchmarks/RESULTS.md):
 
 * **Cassette Replay vs. Live Tool Execution** *(5 parallel calls: GitHub ×2, Wikipedia, arXiv, AST math; averaged over 5 replays)*:
   * **Live wall-clock:** `951.7 ms` (5 external HTTP calls)
@@ -55,7 +55,7 @@ flowchart LR
 * **Prompt & Model Arena (`POST /api/playground/arena`):** Replays frozen web/tool results at **\$0 and 0 network calls**, races two prompts/models side-by-side, and uses A/B position-bias-checked Gemini judging to score both + report token/latency deltas.
 * **Trace Steps & Real Live Forking (`POST /api/playground/fork`):** React Flow DAG, secret-scrubbed I/O inspector, pinned Time-Travel Fork & Chaos Injector footer, real downstream Gemini re-execution on `live_research_agent` traces, **AI Root-Cause Diagnose** (`POST /api/traces/{id}/diagnose`) with 1-click guardrail copy, and **`[Gemini Red-Team]`** attack synthesis.
 * **Compare Runs (Trajectory Diff):** Color-coded **Visual Diff DAG**, Levenshtein edit distance, similarity %, replayed vs. live span counts, token/latency deltas, side-by-side JSON diff, and **Copy Diff Report** Markdown.
-* **Grades (3-Tier Eval Pyramid):** 12 deterministic rules → DAG trajectory similarity → cached Gemini judge (A/B swapped + human pass/fail calibration), multi-trial statistics (`agentreplay eval --trials k` → `mean ± std`, unbiased `pass@1` / `pass@k`, `p50`/`p95` latency), live suite case builder (`examples/eval_suite.yaml`), **Copy PR Report** Markdown, and GitHub Actions PR gate ([`eval-gate.yml`](.github/workflows/eval-gate.yml)).
+* **Grades (3-Tier Eval Pyramid):** 12 deterministic rules → DAG trajectory similarity → cached Gemini judge (A/B swapped + human pass/fail calibration), multi-trial statistics (`agentreplay eval --trials k` → `mean ± std`, unbiased `pass@1` / `pass@k`, `p50`/`p95` latency), live suite case builder (`examples/eval_suite.yaml`), **Copy PR Report** Markdown, and GitHub Actions PR gate ([`eval-gate.yml`](https://github.com/anurag-jaiswal-aj/agent-replay/blob/main/.github/workflows/eval-gate.yml)).
 * **Crash Lab (Chaos Sweep & Cassettes):** 1-click batch resilience sweep (`crashed` / `impacted` / `resilient` score) plus cassette export/download/delete.
 * **Interoperability & Security:** `POST /v1/traces` (OTLP/JSON receiver), `GET /api/traces/{id}/otel` (exporter), `GET /api/traces/{id}/report` (XSS-safe standalone HTML report), `agentreplay mcp-proxy` (zero-code-change JSON-RPC 2.0 stdio proxy), `agentreplay http-proxy`, recursive secret scrubbing, path-traversal guards on suite YAML paths, and transparent paid-tier cost estimation (`pricing.py`).
 

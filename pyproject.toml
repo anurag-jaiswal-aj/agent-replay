@@ -1,5 +1,5 @@
 [project]
-name = "agent-replay"
+name = "agentreplay-lab"
 version = "4.1.0"
 description = "Deterministic flight recorder, time-travel fork engine, chaos tester, and 3-tier regression eval platform for AI agents."
 readme = "README.md"
@@ -41,6 +41,7 @@ dev = [
 
 [project.scripts]
 agentreplay = "agent_replay.cli:app"
+agentreplay-lab = "agent_replay.cli:app"
 
 [project.urls]
 Homepage = "https://github.com/anurag-jaiswal-aj/agent-replay"

@@ -10,7 +10,7 @@ resolution-markers = [
 ]
 
 [[package]]
-name = "agent-replay"
+name = "agentreplay-lab"
 version = "4.1.0"
 source = { editable = "." }
 dependencies = [
