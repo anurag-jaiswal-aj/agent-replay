@@ -1,6 +1,7 @@
 # AgentReplay v4.1
 
 [![Eval Gate](https://github.com/anurag-jaiswal-aj/agent-replay/actions/workflows/eval-gate.yml/badge.svg)](https://github.com/anurag-jaiswal-aj/agent-replay/actions/workflows/eval-gate.yml)
+[![PyPI](https://img.shields.io/pypi/v/agentreplay-lab.svg?color=06b6d4)](https://pypi.org/project/agentreplay-lab/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-cyan.svg)](https://github.com/anurag-jaiswal-aj/agent-replay/blob/main/LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)
 ![Next.js 15](https://img.shields.io/badge/Next.js-15.5-000000.svg)
@@ -62,6 +63,13 @@ flowchart LR
 ---
 
 ## Quick Start
+
+### Option 0 — Install Python SDK & CLI from PyPI
+```bash
+pip install agentreplay-lab              # SDK + CLI (zero-cost offline mode)
+pip install "agentreplay-lab[gemini]"    # With live Gemini API support
+agentreplay serve                        # Starts API on http://127.0.0.1:8000
+```
 
 ### Option 1 — One-Command Docker Compose
 ```bash
