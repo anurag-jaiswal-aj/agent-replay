@@ -4,6 +4,8 @@ version = "3.0.0"
 description = "Deterministic flight recorder, time-travel fork engine, chaos tester, and 3-tier regression eval platform for AI agents."
 readme = "README.md"
 requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Anurag Jaiswal" }]
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.32.0",

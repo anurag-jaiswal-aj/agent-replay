@@ -1,5 +1,8 @@
 # AgentReplay v3.0
 
+[![Eval Gate](https://github.com/anurag-jaiswal-aj/agent-replay/actions/workflows/eval-gate.yml/badge.svg)](https://github.com/anurag-jaiswal-aj/agent-replay/actions/workflows/eval-gate.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-cyan.svg)](LICENSE)
+
 **Real-time AI Agent Flight Recorder, Live Gemini Research Playground, Prompt & Model Arena, Chaos Crash-Test Lab, Auto-Root-Cause Debugger, and 3-Tier Regression Eval Platform — \$0 on the Gemini Free Tier.**
 
 ```mermaid
@@ -31,6 +34,9 @@ flowchart LR
 
 ## Quick Start
 ```bash
+git clone https://github.com/anurag-jaiswal-aj/agent-replay.git
+cd agent-replay
+
 # 1. Install (with optional live Gemini SDK)
 uv sync --python 3.13 --extra dev --extra gemini
 cd web && npm install && cd ..

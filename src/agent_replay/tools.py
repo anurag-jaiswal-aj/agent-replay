@@ -17,7 +17,7 @@ import httpx
 
 from .tracer import trace
 
-USER_AGENT = "AgentReplay-LiveAgent/2.0 (https://github.com/agent-replay)"
+USER_AGENT = "AgentReplay-LiveAgent/3.0 (https://github.com/anurag-jaiswal-aj/agent-replay)"
 
 _SAFE_OPS: dict[type[ast.operator], Any] = {
     ast.Add: operator.add,
