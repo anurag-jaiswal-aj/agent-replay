@@ -5,6 +5,7 @@ import {
   Activity,
   BookmarkPlus,
   Download,
+  FileCode2,
   Flame,
   GitCompare,
   GitFork,
@@ -20,6 +21,7 @@ import type {
   AnalyticsSummary,
   Cassette,
   ChaosSweepResult,
+  ChatTurn,
   DiagnosisResult,
   EvalCaseDef,
   EvalRun,
@@ -29,6 +31,7 @@ import type {
   PromptArenaResult,
   RedTeamSuggestion,
   Span,
+  StreamEvent,
   Trace,
   TraceDetail,
   TraceDiff,
@@ -52,6 +55,9 @@ export default function HomePage() {
   const [selectedTraceId, setSelectedTraceId] = useState<string>("");
   const [detail, setDetail] = useState<TraceDetail | null>(null);
   const [lastLiveRun, setLastLiveRun] = useState<TraceDetail | null>(null);
+  const [liveEvents, setLiveEvents] = useState<StreamEvent[]>([]);
+  const [chatSessionId, setChatSessionId] = useState<string>("");
+  const [chatTurns, setChatTurns] = useState<ChatTurn[]>([]);
   const [selectedSpan, setSelectedSpan] = useState<Span | null>(null);
   const [redteam, setRedteam] = useState<RedTeamSuggestion[]>([]);
   const [diagnosis, setDiagnosis] = useState<DiagnosisResult | null>(null);
@@ -143,24 +149,59 @@ export default function HomePage() {
     model: string;
     versionTag: string;
     chaosRules: PlaygroundPreset["chaos_rules"];
+    isFollowUp: boolean;
   }) => {
     setBusy(true);
     setError(null);
+    setLiveEvents([]);
+    const activeSession = opts.isFollowUp && chatSessionId ? chatSessionId : `sess_${Date.now().toString(36)}`;
+    if (!opts.isFollowUp) setChatTurns([]);
+    setChatSessionId(activeSession);
+    const historyPayload = opts.isFollowUp ? chatTurns.map((t) => ({ question: t.question, answer: t.answer })) : [];
+
     try {
-      const created = await api.playgroundRun({
-        question: opts.question,
-        system_prompt: opts.systemPrompt,
-        model: opts.model,
-        version_tag: opts.versionTag,
-        chaos_rules: opts.chaosRules,
-      });
-      setLastLiveRun(created);
-      await loadAll();
-      setSelectedTraceId(created.trace.id);
-      setArenaTraceId(created.trace.id);
-      notify(`Recorded live Gemini trace ${created.trace.id} (${created.trace.span_count} steps)`);
+      let completed: TraceDetail | null = null;
+      await api.playgroundStream(
+        {
+          question: opts.question,
+          system_prompt: opts.systemPrompt,
+          model: opts.model,
+          version_tag: opts.versionTag,
+          session_id: activeSession,
+          history: historyPayload,
+          chaos_rules: opts.chaosRules,
+        },
+        (evt) => {
+          setLiveEvents((prev) => [...prev, evt]);
+          if (evt.event === "complete" && evt.detail) {
+            completed = { ...evt.detail, cost: evt.cost };
+          } else if (evt.event === "error") {
+            setError(evt.message || "Streaming run failed");
+          }
+        }
+      );
+      if (completed) {
+        const done: TraceDetail = completed;
+        setLastLiveRun(done);
+        const outObj = done.trace.final_output as { summary?: string; injection_flagged?: boolean } | null;
+        setChatTurns((prev) => [
+          ...prev,
+          {
+            question: opts.question,
+            answer: outObj?.summary || JSON.stringify(done.trace.final_output || ""),
+            trace_id: done.trace.id,
+            tokens: done.trace.total_tokens_in + done.trace.total_tokens_out,
+            latency_ms: done.trace.total_latency_ms,
+            injection_flagged: outObj?.injection_flagged,
+          },
+        ]);
+        await loadAll();
+        setSelectedTraceId(done.trace.id);
+        setArenaTraceId(done.trace.id);
+        notify(`Streamed live trace ${done.trace.id} (${done.trace.span_count} steps)`);
+      }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Live Gemini run failed");
+      setError(e instanceof Error ? e.message : "Live Gemini stream failed");
     } finally {
       setBusy(false);
     }
@@ -413,7 +454,7 @@ export default function HomePage() {
             <div>
               <h1 className="flex flex-wrap items-center gap-1.5 text-sm font-bold tracking-tight text-white">
                 <span>AgentReplay</span>
-                <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">v2.0</span>
+                <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">v3.0</span>
                 <span
                   className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-medium ${
                     geminiReady
@@ -436,6 +477,9 @@ export default function HomePage() {
               <Pill label="cassettes" value={String(analytics.cassette_count ?? cassettes.length)} color="text-violet-300" />
               <Pill label="errors" value={String(analytics.error_traces)} color={analytics.error_traces ? "text-red-300" : "text-slate-200"} />
               <Pill label="tokens" value={String(analytics.total_tokens)} />
+              {typeof analytics.estimated_total_usd === "number" && (
+                <Pill label="est" value={`$${analytics.estimated_total_usd.toFixed(4)}`} color="text-amber-200" />
+              )}
               <Pill label="engine" value={analytics.engine} color="text-emerald-300" />
             </div>
           )}
@@ -595,6 +639,13 @@ export default function HomePage() {
                 >
                   <BookmarkPlus className="h-3 w-3" /> Add Eval
                 </button>
+                <a
+                  href={api.reportUrl(detail.trace.id)}
+                  title="Download self-contained shareable HTML report"
+                  className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2 py-1 text-[11px] text-sky-200 hover:bg-sky-500/20"
+                >
+                  <FileCode2 className="h-3 w-3" /> HTML
+                </a>
                 <button
                   onClick={handleDownloadOtel}
                   title="Export OpenTelemetry OTLP/JSON"
@@ -617,8 +668,16 @@ export default function HomePage() {
             <PlaygroundPanel
               config={pgConfig}
               lastRun={lastLiveRun}
+              liveEvents={liveEvents}
+              chatTurns={chatTurns}
               busy={busy}
               onRun={handlePlaygroundRun}
+              onNewChat={() => {
+                setChatTurns([]);
+                setChatSessionId("");
+                setLiveEvents([]);
+                notify("Started fresh conversation thread");
+              }}
               onOpenDag={(id) => {
                 setSelectedTraceId(id);
                 setTab("dag");
@@ -644,17 +703,6 @@ export default function HomePage() {
 
           {tab === "dag" && (
             <div className="space-y-4">
-              {diagnosis && (
-                <DiagnosisCard
-                  diagnosis={diagnosis}
-                  onClose={() => setDiagnosis(null)}
-                  onTestFixInArena={(suggested) => {
-                    if (detail) setArenaTraceId(detail.trace.id);
-                    setArenaPromptB(suggested);
-                    setTab("arena");
-                  }}
-                />
-              )}
               <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
                 <div className="min-w-0 space-y-3">
                   <TraceDAG
@@ -665,11 +713,19 @@ export default function HomePage() {
                   />
                   {detail && (
                     <div className="rounded-xl border border-[#1f2636] bg-[#0d1119] p-3">
-                      <div className="flex items-center justify-between">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
                           Final Answer ({detail.trace.agent_name})
                         </span>
-                        <span className="font-mono text-[10px] text-slate-500">{detail.trace.id}</span>
+                        <div className="flex items-center gap-2 font-mono text-[10px]">
+                          {detail.cost && (
+                            <span className="text-emerald-300">
+                              est. ${detail.cost.estimated_usd.toFixed(5)} ($0 free tier)
+                              {detail.cost.replayed_spans > 0 ? ` · ${detail.cost.replayed_spans} replayed` : ""}
+                            </span>
+                          )}
+                          <span className="text-slate-500">{detail.trace.id}</span>
+                        </div>
                       </div>
                       <pre className="mt-1.5 max-h-36 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-[#090c12] p-2.5 text-[11px] text-slate-200">
                         {JSON.stringify(detail.trace.final_output ?? null, null, 2)}
@@ -686,6 +742,17 @@ export default function HomePage() {
                   onExportCassette={handleExportCassette}
                 />
               </div>
+              {diagnosis && (
+                <DiagnosisCard
+                  diagnosis={diagnosis}
+                  onClose={() => setDiagnosis(null)}
+                  onTestFixInArena={(suggested) => {
+                    if (detail) setArenaTraceId(detail.trace.id);
+                    setArenaPromptB(suggested);
+                    setTab("arena");
+                  }}
+                />
+              )}
             </div>
           )}
 

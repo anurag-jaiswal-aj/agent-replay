@@ -42,9 +42,17 @@ export interface Trace {
   ended_at: string | null;
 }
 
+export interface TraceCost {
+  estimated_usd: number;
+  actual_free_tier_usd: number;
+  replayed_spans: number;
+  saved_tool_calls: number;
+}
+
 export interface TraceDetail {
   trace: Trace;
   spans: Span[];
+  cost?: TraceCost;
 }
 
 export interface SpanDiffItem {
@@ -139,7 +147,37 @@ export interface AnalyticsSummary {
   engine: string;
   judge_human_agreement: number | null;
   cassette_count?: number;
+  estimated_total_usd?: number;
   top_spans: { name: string; span_type: string; calls: number; errors: number; avg_ms: number }[];
+}
+
+export interface StreamEvent {
+  event: "trace_start" | "span_start" | "span_end" | "complete" | "error";
+  trace_id?: string;
+  span_id?: string;
+  seq?: number;
+  name?: string;
+  span_type?: SpanType;
+  status?: "ok" | "error";
+  latency_ms?: number;
+  tokens_in?: number;
+  tokens_out?: number;
+  model?: string | null;
+  chaos_applied?: string[];
+  replayed?: boolean;
+  error?: string | null;
+  message?: string;
+  detail?: TraceDetail;
+  cost?: TraceCost;
+}
+
+export interface ChatTurn {
+  question: string;
+  answer: string;
+  trace_id: string;
+  tokens: number;
+  latency_ms: number;
+  injection_flagged?: boolean;
 }
 
 export interface Cassette {

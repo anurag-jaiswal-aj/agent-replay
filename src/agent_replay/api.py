@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 from pathlib import Path
@@ -10,6 +11,7 @@ import yaml
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .chaos import ChaosInjectedError, ChaosInjector
@@ -17,8 +19,10 @@ from .diagnose import diagnose_trace
 from .evals import load_suite_yaml, render_eval_markdown, run_eval_suite, run_judge
 from .models import ChaosRule, EvalCase, EvalSuite, JudgeFeedback, Span, SpanType, Trace, TraceDetail, utc_now
 from .otlp import export_otlp_json, ingest_otlp_json
+from .pricing import estimate_tokens_cost, estimate_trace_cost
 from .redteam import generate_redteam_rules
 from .replay import diff_traces, fork_trace_snapshot
+from .report import render_trace_html_report
 from .research_agent import (
     DEFAULT_MODEL,
     DEFAULT_SYSTEM_PROMPT,
@@ -32,8 +36,8 @@ from .tracer import ReplayContext, trace_run
 
 app = FastAPI(
     title="AgentReplay API",
-    version="2.0.0",
-    description="Real Gemini live research playground, Prompt Arena, auto-root-cause debugger, MCP/HTTP proxy, OTLP receiver, chaos lab, and 3-tier regression eval API.",
+    version="3.0.0",
+    description="Real-time SSE Gemini research agent, Prompt Arena, multi-turn debugger, cost calculator, standalone HTML reports, MCP/HTTP proxy, OTLP receiver, chaos lab, and 3-tier regression eval API.",
 )
 
 app.add_middleware(
@@ -102,6 +106,8 @@ class PlaygroundRunRequest(BaseModel):
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
     model: str = DEFAULT_MODEL
     version_tag: str = "research-live"
+    session_id: str | None = None
+    history: list[dict[str, str]] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
     chaos_rules: list[ChaosRule] = Field(default_factory=list)
 
@@ -200,7 +206,7 @@ def health() -> dict[str, Any]:
     _load_env_if_needed()
     return {
         "status": "ok",
-        "version": "2.0.0",
+        "version": "3.0.0",
         "db": os.environ.get("AGENT_REPLAY_DB", DEFAULT_DB_PATH),
         "gemini_configured": bool(os.environ.get("GEMINI_API_KEY")),
     }
@@ -225,7 +231,7 @@ def playground_presets() -> dict[str, Any]:
         "default_system_prompt": DEFAULT_SYSTEM_PROMPT,
         "strict_defense_prompt": STRICT_DEFENSE_PROMPT,
         "default_model": DEFAULT_MODEL,
-        "models": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash"],
+        "models": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"],
     }
 
 
@@ -235,24 +241,91 @@ async def playground_run(body: PlaygroundRunRequest) -> dict[str, Any]:
     _load_env_if_needed()
     store = _get_store()
     injector = ChaosInjector(body.chaos_rules) if body.chaos_rules else None
-    run_tags = list(dict.fromkeys([*body.tags, "live-agent", *(["chaos"] if body.chaos_rules else [])]))
+    run_tags = list(
+        dict.fromkeys(
+            [*body.tags, "live-agent", *(["chaos"] if body.chaos_rules else []), *(["chat"] if body.session_id else [])]
+        )
+    )
     with trace_run(
         "live_research_agent",
         store,
         input_summary=body.question,
         version_tag=body.version_tag,
         tags=run_tags,
-        metadata={"system_prompt": body.system_prompt, "model": body.model},
+        metadata={"system_prompt": body.system_prompt, "model": body.model, "session_id": body.session_id},
         chaos=injector,
     ) as tr:
         tr.final_output = await run_research_agent(
             body.question,
             system_prompt=body.system_prompt,
             model=body.model,
+            history=body.history or None,
         )
     detail = store.get_trace_detail(tr.id)
     assert detail is not None
-    return detail.model_dump()
+    return {**detail.model_dump(), "cost": estimate_trace_cost(detail)}
+
+
+@app.post("/api/playground/stream")
+async def playground_stream(body: PlaygroundRunRequest) -> StreamingResponse:
+    """Real-time SSE stream emitting trace_start, span_start, span_end, and final complete payload."""
+    _load_env_if_needed()
+    store = _get_store()
+    queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+    loop = asyncio.get_running_loop()
+
+    def on_event(evt: dict[str, Any]) -> None:
+        loop.call_soon_threadsafe(queue.put_nowait, evt)
+
+    async def runner() -> None:
+        injector = ChaosInjector(body.chaos_rules) if body.chaos_rules else None
+        run_tags = list(
+            dict.fromkeys(
+                [*body.tags, "live-agent", *(["chaos"] if body.chaos_rules else []), *(["chat"] if body.session_id else [])]
+            )
+        )
+        try:
+            with trace_run(
+                "live_research_agent",
+                store,
+                input_summary=body.question,
+                version_tag=body.version_tag,
+                tags=run_tags,
+                metadata={"system_prompt": body.system_prompt, "model": body.model, "session_id": body.session_id},
+                chaos=injector,
+                on_event=on_event,
+            ) as tr:
+                tr.final_output = await run_research_agent(
+                    body.question,
+                    system_prompt=body.system_prompt,
+                    model=body.model,
+                    history=body.history or None,
+                )
+            detail = store.get_trace_detail(tr.id)
+            assert detail is not None
+            await queue.put({"event": "complete", "detail": detail.model_dump(), "cost": estimate_trace_cost(detail)})
+        except Exception as exc:
+            await queue.put({"event": "error", "message": f"{type(exc).__name__}: {exc}"})
+        finally:
+            await queue.put(None)
+
+    async def event_gen():
+        task = asyncio.create_task(runner())
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                yield f"data: {json.dumps(item, ensure_ascii=False, default=str)}\n\n"
+        finally:
+            if not task.done():
+                await task
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post("/api/playground/fork")
@@ -440,6 +513,10 @@ def analytics() -> dict[str, Any]:
     data = store.analytics_summary()
     data["judge_human_agreement"] = store.compute_judge_agreement()
     data["cassette_count"] = len(store.list_cassettes())
+    traces = store.list_traces(limit=500)
+    total_in = sum(t.total_tokens_in for t in traces)
+    total_out = sum(t.total_tokens_out for t in traces)
+    data["estimated_total_usd"] = estimate_tokens_cost(total_in, total_out, DEFAULT_MODEL)
     return data
 
 
@@ -510,7 +587,21 @@ def get_trace(trace_id: str) -> dict[str, Any]:
     detail = store.get_trace_detail(trace_id)
     if not detail:
         raise HTTPException(status_code=404, detail=f"Trace not found: {trace_id}")
-    return detail.model_dump()
+    return {**detail.model_dump(), "cost": estimate_trace_cost(detail)}
+
+
+@app.get("/api/traces/{trace_id}/report", response_class=HTMLResponse)
+def export_trace_report(trace_id: str) -> HTMLResponse:
+    """Export any trace as a self-contained, XSS-safe, shareable dark-mode HTML file."""
+    store = _get_store()
+    detail = store.get_trace_detail(trace_id)
+    if not detail:
+        raise HTTPException(status_code=404, detail=f"Trace not found: {trace_id}")
+    html_doc = render_trace_html_report(detail)
+    return HTMLResponse(
+        content=html_doc,
+        headers={"Content-Disposition": f'attachment; filename="{trace_id}.report.html"'},
+    )
 
 
 @app.delete("/api/traces/{trace_id}")

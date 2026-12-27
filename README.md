@@ -1,101 +1,64 @@
-# AgentReplay
+# AgentReplay v3.0
 
-**Deterministic flight recorder, MCP/HTTP proxy interceptor, time-travel fork engine, chaos resilience tester, and 3-tier regression eval platform for AI agents — \$0 to build and run.**
+**Real-time AI Agent Flight Recorder, Live Gemini Research Playground, Prompt & Model Arena, Chaos Crash-Test Lab, Auto-Root-Cause Debugger, and 3-Tier Regression Eval Platform — \$0 on the Gemini Free Tier.**
 
 ```mermaid
 flowchart LR
-    Agent["Python / TS / MCP Agent"] --> Proxy["@trace SDK · MCP stdio Proxy · HTTP Proxy · /api/traces/ingest"]
-    Proxy --> Scrubber["Secret Scrubber + Canonical Hasher"]
-    Scrubber --> Store["SQLite (WAL) + Optional DuckDB Analytics"]
-    Store --> UI["Next.js + React Flow DAG Cockpit"]
-    UI --> Fork["Time-Travel Fork & Cassette Replay"]
-    Fork --> Sweep["Chaos Injector + Resilience Sweep"]
-    Sweep --> Eval["3-Tier Eval Pyramid (Rules -> Diff -> Judge)"]
-    Eval --> CI["GitHub Actions PR Gate"]
+    User["Ask a Question / Attach Any Agent"] --> Live["Live Gemini Agent (SSE Streaming + Multi-Turn)"]
+    User --> Proxy["@trace SDK · MCP Stdio Proxy · HTTP Proxy · OTLP /v1/traces"]
+    Live --> Scrubber["Secret Scrubber + Canonical Hasher"]
+    Proxy --> Scrubber
+    Scrubber --> Store["SQLite (WAL) + Cost Estimator + Optional DuckDB"]
+    Store --> Cockpit["Next.js + React Flow Cockpit"]
+    Cockpit --> Arena["Prompt Arena (Replay Tools $0 + A/B Judge)"]
+    Cockpit --> Diag["AI Root-Cause Diagnose + Guardrail Copy"]
+    Cockpit --> Chaos["Chaos Crash-Test Lab + Red-Team"]
+    Cockpit --> Eval["3-Tier Eval Gate + Shareable HTML Reports"]
 ```
 
-## Quick Start (\$0, No API Key Required)
+## Features at a Glance
+* **Live AI Agent (`POST /api/playground/stream`):** Real Gemini planning & synthesis calling live **Wikipedia**, **arXiv**, **GitHub**, **Hacker News**, and a **sandboxed AST math calculator** (no `eval()`). Streams every step live over **SSE**, remembers follow-up turns (`session_id`), flags hidden prompt-injection attacks, and turns `github:`, `wikipedia:`, and `hn:` citations into real clickable links.
+* **Prompt & Model Arena (`POST /api/playground/arena`):** Replays frozen web/tool results at **\$0 and 0 network calls**, races two prompts or Gemini models side-by-side, and uses A/B position-bias-checked Gemini judging to declare a winner + token/latency deltas.
+* **Trace Steps & Real Live Forking (`POST /api/playground/fork`):** Visual React Flow DAG, secret-scrubbed I/O inspector, pinned Time-Travel Fork & Chaos Injector footer, real downstream Gemini re-execution on `live_research_agent` traces, **AI Root-Cause Diagnose** (`POST /api/traces/{id}/diagnose`) with 1-click guardrail copy, and **`[Gemini Red-Team]`** attack synthesis.
+* **Compare Runs (Trajectory Diff):** Color-coded **Visual Diff DAG**, Levenshtein edit distance, similarity %, replayed vs. live span counts, token/latency deltas, side-by-side JSON diff, and **Copy Diff Report** Markdown.
+* **Grades (3-Tier Eval Pyramid):** 12 deterministic rules → DAG similarity → cached Gemini judge (with human pass/fail calibration & agreement %), live suite case builder (`examples/eval_suite.yaml`), **Copy PR Report** Markdown, and GitHub Actions PR gate (`.github/workflows/eval-gate.yml`).
+* **Crash Lab (Chaos Sweep & Cassettes):** 1-click batch resilience sweep (`crashed` / `impacted` / `resilient` score) plus cassette export/download/delete.
+* **OpenTelemetry, Proxies & Shareable Reports:**
+  * `POST /v1/traces` (OTLP/JSON receiver) & `GET /api/traces/{id}/otel` (exporter)
+  * `GET /api/traces/{id}/report` (self-contained, XSS-safe, shareable dark-mode HTML file)
+  * `agentreplay mcp-proxy` (zero-code-change JSON-RPC 2.0 stdio proxy) & `agentreplay http-proxy`
+  * Paid-tier equivalent cost estimator + \$0 Free Tier transparency (`pricing.py`)
 
-### 1. Install, Test & Seed Demo Traces
+## Quick Start
 ```bash
-uv sync --python 3.13 --extra dev
+# 1. Install (with optional live Gemini SDK)
+uv sync --python 3.13 --extra dev --extra gemini
+cd web && npm install && cd ..
+
+# 2. (Optional, $0 Free Tier) Add your Google AI Studio key to gitignored .env
+cp .env.example .env
+# Edit .env: GEMINI_API_KEY=...
+
+# 3. Verify tests & seed demo traces
 uv run pytest -v
 uv run python examples/seed_demo.py
+
+# 4. Run Backend (:8000) & Dashboard (:3000)
+make dev-api   # Terminal 1
+make dev-web   # Terminal 2
 ```
 
-### 2. Start Backend API (`:8000`) & Dashboard (`:3000`)
-```bash
-# Terminal 1
-uv run agentreplay serve --port 8000
+Open `http://localhost:3000` and try the **Live AI Agent** presets right away (`Compare FastAPI vs Django`, `Latest AI Agent Papers`, `Mars Travel Time`, or `Prompt Injection Stress Test`).
 
-# Terminal 2
-cd web && npm install && npm run dev
-```
-
-Open `http://localhost:3000`:
-* **Trace DAG & Fork** — interactive React Flow graph, secret-scrubbed I/O inspector, sticky Time-Travel Fork & Chaos Injector footer, red-team suggestions, **Add Eval**, **OTLP**, and **JSON/cassette** exports.
-* **Trajectory Diff** — **color-coded Visual Diff DAG** + Levenshtein edit distance, similarity %, replayed vs. live span counts, token/latency deltas, and side-by-side payload diffs.
-* **Eval Pyramid** — 12 deterministic rules → DAG similarity → cached Gemini 3.8 Flash judge (or offline heuristic), human pass/fail calibration feedback, historical run trend bar, and **live suite case promotion/deletion** synced to `examples/eval_suite.yaml`.
-* **Chaos & Cassettes** — 1-click Chaos Resilience Sweep scoring crash vs. impacted vs. resilient across all generated red-team faults, plus full JSON cassette download/delete management.
-* **Run Live Trace** — execute `support_triage_agent` live from the dashboard with custom prompts, charge amounts (`> $250` triggers `KB-311` manager approval), and optional wire chaos faults.
-
-## OpenTelemetry (OTLP/JSON) Interoperability
-Point any OTLP/JSON exporter at `POST http://127.0.0.1:8000/v1/traces` (secrets inside span attributes are scrubbed automatically), or export any recorded trace back to standard OTLP/JSON via `GET /api/traces/{id}/otel` (or the **OTLP** button in the UI).
-
-## Zero-Code-Change MCP Stdio Proxy
-Drop `agentreplay mcp-proxy` in front of **any** stdio MCP server (Cursor, Claude Desktop, Antigravity, LangGraph, etc.):
-
-```bash
-echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lookup_order","arguments":{"order_id":"ORD-42"}}}' \
-  | uv run agentreplay mcp-proxy --command "uv run python examples/mock_mcp_server.py" --name commerce-mcp
-```
-
-Replay a recorded MCP trace at zero upstream cost or inject wire-level faults:
-```bash
-uv run agentreplay mcp-proxy --command "uv run python examples/mock_mcp_server.py" --replay <trace_id>
-uv run agentreplay mcp-proxy --command "uv run python examples/mock_mcp_server.py" --chaos examples/chaos_rules.yaml
-```
-
-## HTTP Reverse Proxy & Remote Trace Ingestion
-```bash
-# Proxy any LLM/tool REST endpoint (auto-scrubs auth headers & extracts token usage)
-uv run agentreplay http-proxy --target https://generativelanguage.googleapis.com --port 8081
-
-# Or push traces directly from TypeScript / Go / curl:
-curl -X POST http://127.0.0.1:8000/api/traces/ingest \
-  -H "Content-Type: application/json" \
-  -d '{"agent_name":"ts_agent","version_tag":"v1","spans":[{"span_type":"tool","name":"search","input_data":{"q":"refund"},"output_data":{"hits":2}}]}'
-```
-
-## Python One-Line SDK Adapters
+## Hook AgentReplay into Your Own Agent
 ```python
-from google import genai
-from agent_replay import TraceStore, trace_run, wrap_gemini, instrument_httpx_client
+from agent_replay import TraceStore, trace, trace_run
 
-client = wrap_gemini(genai.Client())
-store = TraceStore(".agentreplay/traces.db")
+@trace(span_type="tool")
+def search_docs(query: str) -> dict:
+    ...
 
-with trace_run("my_agent", store, tags=["baseline"]) as tr:
-    res = client.interactions.create(model="gemini-3.8-flash", input="Summarize refund policy")
-    tr.final_output = res.output_text
+with trace_run("my_agent", TraceStore()) as tr:
+    tr.final_output = search_docs("refund policy")
 ```
-
-## Full CLI Reference
-```bash
-uv run agentreplay list
-uv run agentreplay diff <baseline_id> <candidate_id>
-uv run agentreplay fork <trace_id> --chaos-target billing_lookup --fault http_500
-uv run agentreplay chaos-sweep <trace_id>
-uv run agentreplay redteam <trace_id>
-uv run agentreplay export-cassette <trace_id> --out cassette.json
-uv run agentreplay eval examples/eval_suite.yaml --fail-below 0.78 --report eval-report.md
-```
-
-## Optional Extras
-* **DuckDB analytics:** `uv sync --python 3.13 --extra dev --extra analytics`
-* **Live Gemini 3.8 Flash judge & red-team (free tier, A/B position-bias checked & SQLite-cached):**
-  ```bash
-  uv sync --python 3.13 --extra dev --extra gemini
-  export GEMINI_API_KEY="your-free-ai-studio-key"
-  uv run agentreplay eval examples/eval_suite.yaml --judge
-  ```
+*(Also supports `wrap_gemini(client)`, `instrument_httpx_client(client)`, `POST /api/traces/ingest`, `POST /v1/traces` OTLP/JSON, and zero-code-change `agentreplay mcp-proxy`.)*

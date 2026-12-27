@@ -81,6 +81,7 @@ class _ActiveRun:
     trace: Trace
     replay: ReplayContext | None = None
     chaos: ChaosInjector | None = None
+    on_event: Callable[[dict[str, Any]], None] | None = None
     _seq: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -89,6 +90,13 @@ class _ActiveRun:
             val = self._seq
             self._seq += 1
             return val
+
+    def emit(self, event: str, payload: dict[str, Any]) -> None:
+        if self.on_event is not None:
+            try:
+                self.on_event({"event": event, **payload})
+            except Exception:
+                pass
 
 
 _current_run: contextvars.ContextVar[_ActiveRun | None] = contextvars.ContextVar("agent_replay_run", default=None)
@@ -139,6 +147,7 @@ def trace_run(
     fork_from_span_id: str | None = None,
     replay: ReplayContext | None = None,
     chaos: ChaosInjector | None = None,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
 ) -> Iterator[Trace]:
     """Create a root trace context for sync or async agent executions."""
     tr = Trace(
@@ -151,7 +160,14 @@ def trace_run(
         metadata=scrub_data(metadata or {}),
     )
     store.save_trace(tr)
-    run = _ActiveRun(store=store, trace=tr, replay=replay, chaos=chaos or (replay.chaos if replay else None))
+    run = _ActiveRun(
+        store=store,
+        trace=tr,
+        replay=replay,
+        chaos=chaos or (replay.chaos if replay else None),
+        on_event=on_event,
+    )
+    run.emit("trace_start", {"trace_id": tr.id, "agent_name": agent_name, "version_tag": version_tag})
     run_tok = _current_run.set(run)
     span_tok = _current_span_id.set(None)
     final_status = "ok"
@@ -200,6 +216,23 @@ def _finish_span_with_chaos(
     sp.latency_ms = round(sp.latency_ms + (time.perf_counter() - t0) * 1000.0, 2)
     sp.ended_at = utc_now()
     run.store.save_span(sp)
+    run.emit(
+        "span_end",
+        {
+            "span_id": sp.id,
+            "seq": sp.seq,
+            "name": sp.name,
+            "span_type": sp.span_type,
+            "status": sp.status,
+            "latency_ms": sp.latency_ms,
+            "tokens_in": sp.tokens_in,
+            "tokens_out": sp.tokens_out,
+            "model": sp.model,
+            "chaos_applied": sp.chaos_applied,
+            "replayed": bool(sp.replayed_from_span_id),
+            "error": sp.error,
+        },
+    )
     return output_data, error
 
 
@@ -304,6 +337,7 @@ def trace(
                 has_ov, ov_val = _check_override(run, span_name, replayed)
 
                 run.store.save_span(sp)
+                run.emit("span_start", {"span_id": sp.id, "seq": sp.seq, "name": sp.name, "span_type": sp.span_type, "model": sp.model})
                 tok = _current_span_id.set(sp.id)
                 obj_tok = _current_span_obj.set(sp)
                 t0 = time.perf_counter()
@@ -372,6 +406,7 @@ def trace(
             has_ov, ov_val = _check_override(run, span_name, replayed)
 
             run.store.save_span(sp)
+            run.emit("span_start", {"span_id": sp.id, "seq": sp.seq, "name": sp.name, "span_type": sp.span_type, "model": sp.model})
             tok = _current_span_id.set(sp.id)
             obj_tok = _current_span_obj.set(sp)
             t0 = time.perf_counter()

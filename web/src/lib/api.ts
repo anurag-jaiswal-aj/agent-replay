@@ -9,6 +9,7 @@ import type {
   PlaygroundPresetsResponse,
   PromptArenaResult,
   RedTeamSuggestion,
+  StreamEvent,
   Trace,
   TraceDetail,
   TraceDiff,
@@ -95,6 +96,44 @@ export const api = {
     }),
   diagnoseTrace: (traceId: string) =>
     request<DiagnosisResult>(`/api/traces/${traceId}/diagnose`, { method: "POST" }),
+  reportUrl: (traceId: string) => `${BASE}/api/traces/${traceId}/report`,
+  async playgroundStream(
+    body: {
+      question: string;
+      system_prompt?: string;
+      model?: string;
+      version_tag?: string;
+      session_id?: string;
+      history?: Array<{ question: string; answer: string }>;
+      chaos_rules?: Array<{ target_name: string; target_type?: string; fault: string; params?: Record<string, unknown> }>;
+    },
+    onEvent: (evt: StreamEvent) => void
+  ): Promise<void> {
+    const res = await fetch(`${BASE}/api/playground/stream`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok || !res.body) {
+      throw new Error(`Stream failed: HTTP ${res.status}`);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split("\n\n");
+      buffer = parts.pop() || "";
+      for (const chunk of parts) {
+        const line = chunk.split("\n").find((l) => l.startsWith("data: "));
+        if (line) {
+          onEvent(JSON.parse(line.slice(6)) as StreamEvent);
+        }
+      }
+    }
+  },
   chaosSweep: (id: string, opts?: { max_rules?: number; persist_forks?: boolean; use_gemini?: boolean }) =>
     request<ChaosSweepResult>(`/api/traces/${id}/chaos-sweep`, {
       method: "POST",

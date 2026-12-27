@@ -1,7 +1,7 @@
 "use client";
 
-import React from "react";
-import { CheckCircle2, Play, ThumbsDown, ThumbsUp, Trash2, XCircle } from "lucide-react";
+import React, { useState } from "react";
+import { Check, CheckCircle2, Copy, Play, ThumbsDown, ThumbsUp, Trash2, XCircle } from "lucide-react";
 import type { EvalRun, EvalSuiteDef } from "@/lib/types";
 
 export function EvalBoard({
@@ -20,6 +20,25 @@ export function EvalBoard({
   onDeleteCase: (caseId: string) => void;
 }) {
   const latest = runs[0] || null;
+  const [copied, setCopied] = useState(false);
+
+  const copyPrMarkdown = () => {
+    if (!latest) return;
+    const lines = [
+      `## AgentReplay Eval Gate: **${latest.passed_gate ? "PASS" : "FAIL"}** (${(latest.overall_score * 100).toFixed(1)}%)`,
+      `- Deterministic: ${(latest.deterministic_pass_rate * 100).toFixed(0)}% | DAG Similarity: ${(latest.avg_trajectory_similarity * 100).toFixed(0)}% | Judge: ${latest.avg_judge_score !== null ? `${(latest.avg_judge_score * 100).toFixed(0)}%` : "n/a"}`,
+      "",
+      "| Case | Status | Det | DAG Sim | Judge |",
+      "|---|---|---:|---:|---:|",
+      ...latest.results.map(
+        (c) =>
+          `| ${c.case_name} | ${c.passed ? "PASS" : "FAIL"} | ${c.deterministic_score.toFixed(2)} | ${c.trajectory_score.toFixed(2)} | ${c.judge_score !== null ? c.judge_score.toFixed(2) : "-"} |`
+      ),
+    ];
+    navigator.clipboard.writeText(lines.join("\n")).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
 
   return (
     <div className="space-y-4">
@@ -30,14 +49,25 @@ export function EvalBoard({
             Deterministic assertions (0 API calls) → DAG trajectory edit distance → Cached Gemini judge + human calibration.
           </p>
         </div>
-        <button
-          onClick={onRunEval}
-          disabled={busy}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
-        >
-          <Play className="h-3.5 w-3.5" />
-          {busy ? "Running Suite..." : "Run Eval Suite"}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {latest && (
+            <button
+              onClick={copyPrMarkdown}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#2a3449] bg-[#131823] px-3 py-2 text-xs text-slate-200 hover:bg-[#1c2333]"
+            >
+              {copied ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
+              {copied ? "Copied PR Markdown" : "Copy PR Report"}
+            </button>
+          )}
+          <button
+            onClick={onRunEval}
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
+          >
+            <Play className="h-3.5 w-3.5" />
+            {busy ? "Running Suite..." : "Run Eval Suite"}
+          </button>
+        </div>
       </div>
 
       {!latest ? (

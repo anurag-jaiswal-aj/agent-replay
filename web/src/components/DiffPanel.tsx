@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import { Background, Controls, Handle, Position, ReactFlow, type Edge, type Node, type NodeProps } from "@xyflow/react";
+import { Check, Copy } from "lucide-react";
 import type { SpanDiffItem, Trace, TraceDiff } from "@/lib/types";
 
 const CHANGE_BADGE: Record<string, string> = {
@@ -102,6 +103,23 @@ export function DiffPanel({
   onChangeCandidate: (id: string) => void;
 }) {
   const graph = useMemo(() => buildDiffGraph(diff?.items || []), [diff]);
+  const [copied, setCopied] = useState(false);
+
+  const copyDiffMd = () => {
+    if (!diff) return;
+    const lines = [
+      `## AgentReplay Trajectory Diff`,
+      `- **Baseline:** \`${diff.baseline_trace_id}\` → **Candidate:** \`${diff.candidate_trace_id}\``,
+      `- **DAG Edit Distance:** ${diff.dag_edit_distance} | **Similarity:** ${(diff.similarity_score * 100).toFixed(0)}% | **Replayed:** ${diff.replayed_span_count} | **Token Δ:** ${diff.token_delta >= 0 ? "+" : ""}${diff.token_delta}`,
+      "",
+      "| Change | Span | Latency Δ | Notes |",
+      "|---|---|---:|---|",
+      ...diff.items.map((it) => `| ${it.change} | \`${it.name}\` | ${it.latency_delta_ms.toFixed(1)}ms | ${it.notes.join("; ") || "—"} |`),
+    ];
+    navigator.clipboard.writeText(lines.join("\n")).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
 
   return (
     <div className="space-y-4">
@@ -147,6 +165,16 @@ export function DiffPanel({
             <MetricCard label="Latency Δ" value={`${diff.latency_delta_ms >= 0 ? "+" : ""}${diff.latency_delta_ms.toFixed(1)}ms`} />
           </div>
 
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Visual Diff DAG</span>
+            <button
+              onClick={copyDiffMd}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#2a3449] bg-[#131823] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-[#1c2333]"
+            >
+              {copied ? <Check className="h-3 w-3 text-emerald-300" /> : <Copy className="h-3 w-3" />}
+              {copied ? "Copied Markdown" : "Copy Diff Report"}
+            </button>
+          </div>
           <div className="h-[300px] w-full min-w-0 overflow-hidden rounded-xl border border-[#1f2636] bg-[#0b0e15]">
             <ReactFlow
               key={`${baselineId}-${candidateId}`}
