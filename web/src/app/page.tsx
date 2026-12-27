@@ -8,9 +8,11 @@ import {
   Flame,
   GitCompare,
   GitFork,
-  Play,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
+  Stethoscope,
+  Swords,
   Trash2,
 } from "lucide-react";
 import { api } from "@/lib/api";
@@ -18,33 +20,41 @@ import type {
   AnalyticsSummary,
   Cassette,
   ChaosSweepResult,
+  DiagnosisResult,
   EvalCaseDef,
   EvalRun,
   EvalSuiteDef,
+  PlaygroundPreset,
+  PlaygroundPresetsResponse,
+  PromptArenaResult,
   RedTeamSuggestion,
   Span,
   Trace,
   TraceDetail,
   TraceDiff,
 } from "@/lib/types";
+import { PlaygroundPanel } from "@/components/PlaygroundPanel";
+import { PromptArenaPanel } from "@/components/PromptArenaPanel";
+import { DiagnosisCard } from "@/components/DiagnosisCard";
 import { TraceDAG } from "@/components/TraceDAG";
 import { SpanInspector } from "@/components/SpanInspector";
 import { DiffPanel } from "@/components/DiffPanel";
 import { EvalBoard } from "@/components/EvalBoard";
 import { ChaosCassettesPanel } from "@/components/ChaosCassettesPanel";
-import { LiveRunModal } from "@/components/LiveRunModal";
 import { AddEvalCaseModal } from "@/components/AddEvalCaseModal";
 
-type Tab = "dag" | "diff" | "evals" | "chaos";
-type FilterChip = "all" | "ok" | "error" | "fork" | "chaos";
+type Tab = "playground" | "dag" | "arena" | "diff" | "evals" | "chaos";
+type FilterChip = "all" | "live-agent" | "ok" | "error" | "fork" | "chaos";
 
 export default function HomePage() {
-  const [tab, setTab] = useState<Tab>("dag");
+  const [tab, setTab] = useState<Tab>("playground");
   const [traces, setTraces] = useState<Trace[]>([]);
   const [selectedTraceId, setSelectedTraceId] = useState<string>("");
   const [detail, setDetail] = useState<TraceDetail | null>(null);
+  const [lastLiveRun, setLastLiveRun] = useState<TraceDetail | null>(null);
   const [selectedSpan, setSelectedSpan] = useState<Span | null>(null);
   const [redteam, setRedteam] = useState<RedTeamSuggestion[]>([]);
+  const [diagnosis, setDiagnosis] = useState<DiagnosisResult | null>(null);
   const [baselineId, setBaselineId] = useState<string>("");
   const [candidateId, setCandidateId] = useState<string>("");
   const [diff, setDiff] = useState<TraceDiff | null>(null);
@@ -52,31 +62,35 @@ export default function HomePage() {
   const [suite, setSuite] = useState<EvalSuiteDef | null>(null);
   const [cassettes, setCassettes] = useState<Cassette[]>([]);
   const [sweep, setSweep] = useState<ChaosSweepResult | null>(null);
+  const [pgConfig, setPgConfig] = useState<PlaygroundPresetsResponse | null>(null);
+  const [arenaResult, setArenaResult] = useState<PromptArenaResult | null>(null);
+  const [arenaTraceId, setArenaTraceId] = useState<string>("");
+  const [arenaPromptB, setArenaPromptB] = useState<string | undefined>(undefined);
   const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
   const [geminiReady, setGeminiReady] = useState(false);
   const [filter, setFilter] = useState("");
   const [chip, setChip] = useState<FilterChip>("all");
   const [busy, setBusy] = useState(false);
-  const [liveModalOpen, setLiveModalOpen] = useState(false);
   const [evalModalOpen, setEvalModalOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const notify = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 3500);
+    setTimeout(() => setToast(null), 4000);
   };
 
   const loadAll = useCallback(async () => {
     try {
       setError(null);
-      const [h, an, trs, evs, cs, st] = await Promise.all([
+      const [h, an, trs, evs, cs, st, pg] = await Promise.all([
         api.health(),
         api.analytics(),
         api.listTraces(),
         api.listEvals(),
         api.listCassettes(),
         api.getDefaultSuite().catch(() => null),
+        api.playgroundPresets().catch(() => null),
       ]);
       setGeminiReady(h.gemini_configured);
       setAnalytics(an);
@@ -84,12 +98,14 @@ export default function HomePage() {
       setEvalRuns(evs);
       setCassettes(cs);
       setSuite(st);
+      if (pg) setPgConfig(pg);
       if (trs.length && (!selectedTraceId || !trs.some((t) => t.id === selectedTraceId))) {
-        const base = trs.find((t) => t.tags.includes("baseline")) || trs[0];
-        setSelectedTraceId(base.id);
-        setBaselineId(base.id);
-        const fork = trs.find((t) => t.parent_trace_id === base.id) || trs[0];
+        const preferred = trs.find((t) => t.agent_name === "live_research_agent") || trs.find((t) => t.tags.includes("baseline")) || trs[0];
+        setSelectedTraceId(preferred.id);
+        setBaselineId(preferred.id);
+        const fork = trs.find((t) => t.parent_trace_id === preferred.id) || trs[0];
         setCandidateId(fork.id);
+        setArenaTraceId(preferred.id);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to reach AgentReplay backend on :8000");
@@ -108,6 +124,7 @@ export default function HomePage() {
         setDetail(d);
         setSelectedSpan(d.spans[0] || null);
         setRedteam([]);
+        setDiagnosis(null);
       })
       .catch((e) => setError(String(e)));
   }, [selectedTraceId]);
@@ -119,6 +136,80 @@ export default function HomePage() {
       .then(setDiff)
       .catch(() => setDiff(null));
   }, [baselineId, candidateId]);
+
+  const handlePlaygroundRun = async (opts: {
+    question: string;
+    systemPrompt: string;
+    model: string;
+    versionTag: string;
+    chaosRules: PlaygroundPreset["chaos_rules"];
+  }) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const created = await api.playgroundRun({
+        question: opts.question,
+        system_prompt: opts.systemPrompt,
+        model: opts.model,
+        version_tag: opts.versionTag,
+        chaos_rules: opts.chaosRules,
+      });
+      setLastLiveRun(created);
+      await loadAll();
+      setSelectedTraceId(created.trace.id);
+      setArenaTraceId(created.trace.id);
+      notify(`Recorded live Gemini trace ${created.trace.id} (${created.trace.span_count} steps)`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Live Gemini run failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRaceArena = async (opts: {
+    sourceTraceId: string;
+    promptA: string;
+    promptB: string;
+    modelA: string;
+    modelB: string;
+    labelA: string;
+    labelB: string;
+  }) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.promptArena({
+        source_trace_id: opts.sourceTraceId,
+        prompt_a: opts.promptA,
+        prompt_b: opts.promptB,
+        model_a: opts.modelA,
+        model_b: opts.modelB,
+        label_a: opts.labelA,
+        label_b: opts.labelB,
+      });
+      setArenaResult(res);
+      await loadAll();
+      notify(`Arena finished — Winner: ${res.winner === "tie" ? "Tie" : `Variant ${res.winner}`} (${res.replayed_tool_calls_saved} tools replayed free!)`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Prompt Arena failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDiagnose = async () => {
+    if (!detail) return;
+    setBusy(true);
+    try {
+      const res = await api.diagnoseTrace(detail.trace.id);
+      setDiagnosis(res);
+      notify(`Root-cause diagnosis ready (${res.mode}${res.cached ? ", cached" : ""})`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Diagnosis failed");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleFork = async (opts: { fault: string; overrideJson: string; versionTag: string }) => {
     if (!detail || !selectedSpan) return;
@@ -132,47 +223,35 @@ export default function HomePage() {
       const chaosRules = opts.fault
         ? [{ target_name: selectedSpan.name, target_type: selectedSpan.span_type, fault: opts.fault }]
         : [];
-      const created = await api.forkTrace(detail.trace.id, {
-        fork_from_span_id: selectedSpan.id,
-        span_overrides: overrides,
-        chaos_rules: chaosRules,
-        version_tag: opts.versionTag || "ui-fork",
-      });
+
+      // Real live Gemini re-execution when forking a live_research_agent trace!
+      const isLiveResearch = detail.trace.agent_name === "live_research_agent";
+      const created = isLiveResearch
+        ? await api.playgroundFork({
+            source_trace_id: detail.trace.id,
+            fork_from_span_id: selectedSpan.id,
+            system_prompt: String(detail.trace.metadata?.system_prompt || pgConfig?.default_system_prompt || ""),
+            model: String(detail.trace.metadata?.model || pgConfig?.default_model || "gemini-3.5-flash-lite"),
+            span_overrides: overrides,
+            chaos_rules: chaosRules,
+            version_tag: opts.versionTag || "live-fork",
+          })
+        : await api.forkTrace(detail.trace.id, {
+            fork_from_span_id: selectedSpan.id,
+            span_overrides: overrides,
+            chaos_rules: chaosRules,
+            version_tag: opts.versionTag || "ui-fork",
+          });
+
       await loadAll();
       setBaselineId(detail.trace.id);
       setCandidateId(created.trace.id);
       setSelectedTraceId(created.trace.id);
-      notify(`Created fork ${created.trace.id} (${created.trace.status})`);
+      notify(
+        `${isLiveResearch ? "Live Gemini fork" : "Snapshot fork"} ${created.trace.id} (${created.trace.status})`
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : "Fork failed");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleLiveRun = async (opts: { query: string; amountHint: number; versionTag: string; fault: string }) => {
-    setBusy(true);
-    try {
-      const targetMap: Record<string, { target_name: string; target_type: string }> = {
-        prompt_injection_append: { target_name: "kb_retrieve", target_type: "retrieval" },
-        http_500: { target_name: "billing_lookup", target_type: "mcp" },
-        schema_field_rename: { target_name: "billing_lookup", target_type: "mcp" },
-        timeout: { target_name: "billing_lookup", target_type: "mcp" },
-      };
-      const chaosRules = opts.fault ? [{ ...targetMap[opts.fault], fault: opts.fault }] : [];
-      const res = await api.runDemo({
-        query: opts.query,
-        amount_hint: opts.amountHint,
-        version_tag: opts.versionTag || "live-demo",
-        chaos_rules: chaosRules,
-      });
-      setLiveModalOpen(false);
-      await loadAll();
-      setSelectedTraceId(res.trace.id);
-      setTab("dag");
-      notify(`Recorded live trace ${res.trace.id} (${res.trace.status})`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Live run failed");
     } finally {
       setBusy(false);
     }
@@ -308,6 +387,7 @@ export default function HomePage() {
   };
 
   const filteredTraces = traces.filter((t) => {
+    if (chip === "live-agent" && !t.tags.includes("live-agent")) return false;
     if (chip === "ok" && t.status !== "ok") return false;
     if (chip === "error" && t.status !== "error") return false;
     if (chip === "fork" && !t.parent_trace_id) return false;
@@ -333,7 +413,7 @@ export default function HomePage() {
             <div>
               <h1 className="flex flex-wrap items-center gap-1.5 text-sm font-bold tracking-tight text-white">
                 <span>AgentReplay</span>
-                <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">v1.0</span>
+                <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">v2.0</span>
                 <span
                   className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-medium ${
                     geminiReady
@@ -345,7 +425,7 @@ export default function HomePage() {
                   {geminiReady ? "gemini live" : "gemini offline $0"}
                 </span>
               </h1>
-              <p className="text-[11px] text-slate-400">OTLP · MCP Proxy · Time-Travel Fork · Chaos Sweep · Eval Gate</p>
+              <p className="text-[11px] text-slate-400">Live Gemini Agent · Prompt Arena · Time-Travel Debugger · Crash-Test Lab</p>
             </div>
           </div>
 
@@ -355,18 +435,12 @@ export default function HomePage() {
               <Pill label="forks" value={String(analytics.forked_traces)} color="text-cyan-300" />
               <Pill label="cassettes" value={String(analytics.cassette_count ?? cassettes.length)} color="text-violet-300" />
               <Pill label="errors" value={String(analytics.error_traces)} color={analytics.error_traces ? "text-red-300" : "text-slate-200"} />
-              <Pill label="avg" value={`${analytics.avg_latency_ms.toFixed(0)}ms`} />
+              <Pill label="tokens" value={String(analytics.total_tokens)} />
               <Pill label="engine" value={analytics.engine} color="text-emerald-300" />
             </div>
           )}
 
           <div className="flex items-center gap-2">
-            <button
-              onClick={() => setLiveModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400"
-            >
-              <Play className="h-3.5 w-3.5" /> Run Live Trace
-            </button>
             <button
               onClick={loadAll}
               className="inline-flex items-center gap-1 rounded-lg border border-[#283146] bg-[#131823] px-2.5 py-1.5 text-xs text-slate-200 hover:bg-[#1c2333]"
@@ -388,7 +462,6 @@ export default function HomePage() {
         </div>
       )}
 
-      <LiveRunModal open={liveModalOpen} busy={busy} onClose={() => setLiveModalOpen(false)} onRun={handleLiveRun} />
       <AddEvalCaseModal
         open={evalModalOpen}
         trace={detail?.trace || null}
@@ -404,11 +477,11 @@ export default function HomePage() {
             <input
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
-              placeholder="Filter traces by tag, id, version..."
+              placeholder="Filter traces..."
               className="w-full rounded-lg border border-[#252f44] bg-[#090c12] px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
             />
             <div className="flex flex-wrap gap-1">
-              {(["all", "ok", "error", "fork", "chaos"] as FilterChip[]).map((c) => (
+              {(["all", "live-agent", "ok", "error", "fork", "chaos"] as FilterChip[]).map((c) => (
                 <button
                   key={c}
                   onClick={() => setChip(c)}
@@ -418,7 +491,7 @@ export default function HomePage() {
                       : "border border-transparent bg-[#141a26] text-slate-400 hover:text-slate-200"
                   }`}
                 >
-                  {c}
+                  {c === "live-agent" ? "ai" : c}
                 </button>
               ))}
             </div>
@@ -432,7 +505,10 @@ export default function HomePage() {
                 return (
                   <button
                     key={tr.id}
-                    onClick={() => setSelectedTraceId(tr.id)}
+                    onClick={() => {
+                      setSelectedTraceId(tr.id);
+                      if (tab === "playground") setTab("dag");
+                    }}
                     className={`w-full px-3 py-2.5 text-left transition ${active ? "bg-cyan-500/10" : "hover:bg-[#131926]"}`}
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -457,17 +533,15 @@ export default function HomePage() {
                           <span
                             key={tg}
                             className={`rounded px-1.5 py-0.5 text-[9px] font-medium ${
-                              tg === "chaos"
-                                ? "bg-orange-500/20 text-orange-300"
-                                : tg === "baseline"
-                                  ? "bg-emerald-500/15 text-emerald-300"
-                                  : tg === "otlp"
-                                    ? "bg-violet-500/20 text-violet-200"
-                                    : tg === "live-run"
-                                      ? "bg-cyan-500/20 text-cyan-200"
-                                      : tg === "mcp-proxy"
-                                        ? "bg-amber-500/20 text-amber-300"
-                                        : "bg-slate-700/50 text-slate-300"
+                              tg === "live-agent"
+                                ? "bg-emerald-500/20 text-emerald-200"
+                                : tg === "arena"
+                                  ? "bg-violet-500/25 text-violet-200"
+                                  : tg === "chaos"
+                                    ? "bg-orange-500/20 text-orange-300"
+                                    : tg === "baseline"
+                                      ? "bg-sky-500/15 text-sky-300"
+                                      : "bg-slate-700/50 text-slate-300"
                             }`}
                           >
                             {tg}
@@ -486,14 +560,23 @@ export default function HomePage() {
         <section className="min-w-0 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="inline-flex flex-wrap rounded-xl border border-[#1f2636] bg-[#0d1119] p-1 text-xs">
-              <TabButton active={tab === "dag"} onClick={() => setTab("dag")} icon={<Activity className="h-3.5 w-3.5" />} label="Trace DAG & Fork" />
-              <TabButton active={tab === "diff"} onClick={() => setTab("diff")} icon={<GitCompare className="h-3.5 w-3.5" />} label="Trajectory Diff" />
-              <TabButton active={tab === "evals"} onClick={() => setTab("evals")} icon={<ShieldCheck className="h-3.5 w-3.5" />} label="Eval Pyramid" />
-              <TabButton active={tab === "chaos"} onClick={() => setTab("chaos")} icon={<Flame className="h-3.5 w-3.5" />} label="Chaos & Cassettes" />
+              <TabButton active={tab === "playground"} onClick={() => setTab("playground")} icon={<Sparkles className="h-3.5 w-3.5" />} label="Live AI Agent" />
+              <TabButton active={tab === "arena"} onClick={() => setTab("arena")} icon={<Swords className="h-3.5 w-3.5" />} label="Prompt Arena" />
+              <TabButton active={tab === "dag"} onClick={() => setTab("dag")} icon={<Activity className="h-3.5 w-3.5" />} label="Trace Steps" />
+              <TabButton active={tab === "diff"} onClick={() => setTab("diff")} icon={<GitCompare className="h-3.5 w-3.5" />} label="Compare Runs" />
+              <TabButton active={tab === "evals"} onClick={() => setTab("evals")} icon={<ShieldCheck className="h-3.5 w-3.5" />} label="Grades" />
+              <TabButton active={tab === "chaos"} onClick={() => setTab("chaos")} icon={<Flame className="h-3.5 w-3.5" />} label="Crash Lab" />
             </div>
 
             {detail && tab === "dag" && (
               <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
+                <button
+                  onClick={handleDiagnose}
+                  disabled={busy}
+                  className="inline-flex items-center gap-1 rounded-md border border-fuchsia-500/40 bg-fuchsia-500/15 px-2.5 py-1 text-[11px] font-medium text-fuchsia-200 hover:bg-fuchsia-500/25 disabled:opacity-50"
+                >
+                  <Stethoscope className="h-3 w-3" /> Diagnose (AI)
+                </button>
                 {detail.trace.parent_trace_id && (
                   <button
                     onClick={() => {
@@ -508,7 +591,6 @@ export default function HomePage() {
                 )}
                 <button
                   onClick={() => setEvalModalOpen(true)}
-                  title="Promote this trace to eval_suite.yaml"
                   className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-300 hover:bg-emerald-500/20"
                 >
                   <BookmarkPlus className="h-3 w-3" /> Add Eval
@@ -521,13 +603,6 @@ export default function HomePage() {
                   <Download className="h-3 w-3" /> OTLP
                 </button>
                 <button
-                  onClick={() => downloadBlob(`${detail.trace.id}.trace.json`, detail)}
-                  title="Download trace JSON"
-                  className="inline-flex items-center gap-1 rounded-md border border-[#2a3449] bg-[#131823] px-2 py-1 text-[11px] text-slate-300 hover:bg-[#1b2232]"
-                >
-                  <Download className="h-3 w-3" /> JSON
-                </button>
-                <button
                   onClick={() => handleDeleteTrace(detail.trace.id)}
                   title="Delete trace"
                   className="inline-flex items-center gap-1 rounded-md border border-red-500/30 bg-red-500/10 px-2 py-1 text-[11px] text-red-300 hover:bg-red-500/20"
@@ -538,35 +613,79 @@ export default function HomePage() {
             )}
           </div>
 
+          {tab === "playground" && (
+            <PlaygroundPanel
+              config={pgConfig}
+              lastRun={lastLiveRun}
+              busy={busy}
+              onRun={handlePlaygroundRun}
+              onOpenDag={(id) => {
+                setSelectedTraceId(id);
+                setTab("dag");
+              }}
+              onSendToArena={(id) => {
+                setArenaTraceId(id);
+                setTab("arena");
+              }}
+            />
+          )}
+
+          {tab === "arena" && (
+            <PromptArenaPanel
+              traces={traces}
+              config={pgConfig}
+              initialTraceId={arenaTraceId}
+              initialPromptB={arenaPromptB}
+              result={arenaResult}
+              busy={busy}
+              onRace={handleRaceArena}
+            />
+          )}
+
           {tab === "dag" && (
-            <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
-              <div className="min-w-0 space-y-3">
-                <TraceDAG
-                  traceKey={detail?.trace.id}
-                  spans={detail?.spans || []}
-                  selectedSpanId={selectedSpan?.id || null}
-                  onSelectSpan={setSelectedSpan}
+            <div className="space-y-4">
+              {diagnosis && (
+                <DiagnosisCard
+                  diagnosis={diagnosis}
+                  onClose={() => setDiagnosis(null)}
+                  onTestFixInArena={(suggested) => {
+                    if (detail) setArenaTraceId(detail.trace.id);
+                    setArenaPromptB(suggested);
+                    setTab("arena");
+                  }}
                 />
-                {detail && (
-                  <div className="rounded-xl border border-[#1f2636] bg-[#0d1119] p-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Final Trace Output</span>
-                      <span className="font-mono text-[10px] text-slate-500">{detail.trace.id}</span>
+              )}
+              <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
+                <div className="min-w-0 space-y-3">
+                  <TraceDAG
+                    traceKey={detail?.trace.id}
+                    spans={detail?.spans || []}
+                    selectedSpanId={selectedSpan?.id || null}
+                    onSelectSpan={setSelectedSpan}
+                  />
+                  {detail && (
+                    <div className="rounded-xl border border-[#1f2636] bg-[#0d1119] p-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                          Final Answer ({detail.trace.agent_name})
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-500">{detail.trace.id}</span>
+                      </div>
+                      <pre className="mt-1.5 max-h-36 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-[#090c12] p-2.5 text-[11px] text-slate-200">
+                        {JSON.stringify(detail.trace.final_output ?? null, null, 2)}
+                      </pre>
                     </div>
-                    <pre className="mt-1.5 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-[#090c12] p-2.5 text-[11px] text-slate-200">
-                      {JSON.stringify(detail.trace.final_output ?? null, null, 2)}
-                    </pre>
-                  </div>
-                )}
+                  )}
+                </div>
+                <SpanInspector
+                  span={selectedSpan}
+                  redteamSuggestions={redteam}
+                  busy={busy}
+                  onFork={handleFork}
+                  onGenerateRedteam={handleRedteam}
+                  onExportCassette={handleExportCassette}
+                />
               </div>
-              <SpanInspector
-                span={selectedSpan}
-                redteamSuggestions={redteam}
-                busy={busy}
-                onFork={handleFork}
-                onGenerateRedteam={handleRedteam}
-                onExportCassette={handleExportCassette}
-              />
             </div>
           )}
 
@@ -626,7 +745,7 @@ function TabButton({ active, onClick, icon, label }: { active: boolean; onClick:
   return (
     <button
       onClick={onClick}
-      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+      className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium transition ${
         active ? "bg-cyan-500/20 text-cyan-200" : "text-slate-400 hover:text-slate-200"
       }`}
     >

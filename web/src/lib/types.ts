@@ -211,6 +211,59 @@ export interface EvalSuiteDef {
   cases: EvalCaseDef[];
 }
 
+export interface PlaygroundPreset {
+  id: string;
+  title: string;
+  subtitle: string;
+  question: string;
+  chaos_rules: Array<{
+    target_name: string;
+    target_type?: string;
+    fault: string;
+    params?: Record<string, unknown>;
+  }>;
+}
+
+export interface PlaygroundPresetsResponse {
+  presets: PlaygroundPreset[];
+  default_system_prompt: string;
+  strict_defense_prompt: string;
+  default_model: string;
+  models: string[];
+}
+
+export interface DiagnosisResult {
+  culprit_span: string;
+  severity: "low" | "medium" | "high" | "critical";
+  plain_english_summary: string;
+  root_cause: string;
+  fix_summary: string;
+  suggested_system_prompt: string;
+  suggested_guardrail_code: string;
+  mode: "gemini" | "heuristic_offline";
+  cached: boolean;
+}
+
+export interface ArenaVariantResult {
+  label: string;
+  model: string;
+  trace: Trace;
+  output: unknown;
+  judge: JudgeVerdict;
+  tokens: number;
+}
+
+export interface PromptArenaResult {
+  source_trace_id: string;
+  question: string;
+  winner: "A" | "B" | "tie";
+  replayed_tool_calls_saved: number;
+  token_delta_b_minus_a: number;
+  latency_delta_ms_b_minus_a: number;
+  variant_a: ArenaVariantResult;
+  variant_b: ArenaVariantResult;
+}
+
 export interface RedTeamSuggestion {
   title: string;
   rationale: string;

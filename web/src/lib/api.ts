@@ -2,9 +2,12 @@ import type {
   AnalyticsSummary,
   Cassette,
   ChaosSweepResult,
+  DiagnosisResult,
   EvalCaseDef,
   EvalRun,
   EvalSuiteDef,
+  PlaygroundPresetsResponse,
+  PromptArenaResult,
   RedTeamSuggestion,
   Trace,
   TraceDetail,
@@ -52,6 +55,46 @@ export const api = {
     }),
   deleteEvalCase: (caseId: string) =>
     request<EvalSuiteDef>(`/api/evals/cases/${encodeURIComponent(caseId)}`, { method: "DELETE" }),
+  playgroundPresets: () => request<PlaygroundPresetsResponse>("/api/playground/presets"),
+  playgroundRun: (body: {
+    question: string;
+    system_prompt?: string;
+    model?: string;
+    version_tag?: string;
+    chaos_rules?: Array<{ target_name: string; target_type?: string; fault: string; params?: Record<string, unknown> }>;
+  }) =>
+    request<TraceDetail>("/api/playground/run", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  playgroundFork: (body: {
+    source_trace_id: string;
+    fork_from_span_id?: string | null;
+    system_prompt?: string;
+    model?: string;
+    span_overrides?: Record<string, unknown>;
+    chaos_rules?: Array<{ target_name: string; target_type?: string; fault: string; params?: Record<string, unknown> }>;
+    version_tag?: string;
+  }) =>
+    request<TraceDetail & { diff: TraceDiff }>("/api/playground/fork", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  promptArena: (body: {
+    source_trace_id: string;
+    prompt_a: string;
+    prompt_b: string;
+    model_a?: string;
+    model_b?: string;
+    label_a?: string;
+    label_b?: string;
+  }) =>
+    request<PromptArenaResult>("/api/playground/arena", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  diagnoseTrace: (traceId: string) =>
+    request<DiagnosisResult>(`/api/traces/${traceId}/diagnose`, { method: "POST" }),
   chaosSweep: (id: string, opts?: { max_rules?: number; persist_forks?: boolean; use_gemini?: boolean }) =>
     request<ChaosSweepResult>(`/api/traces/${id}/chaos-sweep`, {
       method: "POST",

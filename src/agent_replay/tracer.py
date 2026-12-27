@@ -93,6 +93,7 @@ class _ActiveRun:
 
 _current_run: contextvars.ContextVar[_ActiveRun | None] = contextvars.ContextVar("agent_replay_run", default=None)
 _current_span_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("agent_replay_span", default=None)
+_current_span_obj: contextvars.ContextVar[Span | None] = contextvars.ContextVar("agent_replay_span_obj", default=None)
 
 
 def get_active_run() -> _ActiveRun | None:
@@ -100,19 +101,28 @@ def get_active_run() -> _ActiveRun | None:
 
 
 def record_llm_usage(tokens_in: int = 0, tokens_out: int = 0, model: str | None = None) -> None:
-    """Attach token usage / model metadata to the currently open span."""
+    """Attach token usage / model metadata to the currently open span without losing it on finish."""
     run = _current_run.get()
+    sp = _current_span_obj.get()
+    if sp is not None:
+        sp.tokens_in += tokens_in
+        sp.tokens_out += tokens_out
+        if model:
+            sp.model = model
+        if run:
+            run.store.save_span(sp)
+        return
     sid = _current_span_id.get()
     if not run or not sid:
         return
     spans = run.store.get_spans(run.trace.id)
-    for sp in reversed(spans):
-        if sp.id == sid:
-            sp.tokens_in += tokens_in
-            sp.tokens_out += tokens_out
+    for row in reversed(spans):
+        if row.id == sid:
+            row.tokens_in += tokens_in
+            row.tokens_out += tokens_out
             if model:
-                sp.model = model
-            run.store.save_span(sp)
+                row.model = model
+            run.store.save_span(row)
             return
 
 
@@ -295,6 +305,7 @@ def trace(
 
                 run.store.save_span(sp)
                 tok = _current_span_id.set(sp.id)
+                obj_tok = _current_span_obj.set(sp)
                 t0 = time.perf_counter()
                 try:
                     if has_ov:
@@ -331,6 +342,7 @@ def trace(
                     run.store.save_span(sp)
                     raise
                 finally:
+                    _current_span_obj.reset(obj_tok)
                     _current_span_id.reset(tok)
 
             return async_wrapper  # type: ignore[return-value]
@@ -361,6 +373,7 @@ def trace(
 
             run.store.save_span(sp)
             tok = _current_span_id.set(sp.id)
+            obj_tok = _current_span_obj.set(sp)
             t0 = time.perf_counter()
             try:
                 if has_ov:
@@ -396,6 +409,7 @@ def trace(
                 run.store.save_span(sp)
                 raise
             finally:
+                _current_span_obj.reset(obj_tok)
                 _current_span_id.reset(tok)
 
         return sync_wrapper  # type: ignore[return-value]

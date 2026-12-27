@@ -1,6 +1,6 @@
 [project]
 name = "agent-replay"
-version = "1.0.0"
+version = "2.0.0"
 description = "Deterministic flight recorder, time-travel fork engine, chaos tester, and 3-tier regression eval platform for AI agents."
 readme = "README.md"
 requires-python = ">=3.11"
