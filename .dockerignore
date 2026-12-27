@@ -1,0 +1,11 @@
+.venv/
+.git/
+.agentreplay/
+.env
+.env.*
+web/node_modules/
+web/.next/
+__pycache__/
+.pytest_cache/
+docs/
+benchmarks/

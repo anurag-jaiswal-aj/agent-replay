@@ -2,8 +2,39 @@
 
 [![Eval Gate](https://github.com/anurag-jaiswal-aj/agent-replay/actions/workflows/eval-gate.yml/badge.svg)](https://github.com/anurag-jaiswal-aj/agent-replay/actions/workflows/eval-gate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-cyan.svg)](LICENSE)
+![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)
+![Next.js 15](https://img.shields.io/badge/Next.js-15.5-000000.svg)
 
-**Real-time AI Agent Flight Recorder, Live Gemini Research Playground, Prompt & Model Arena, Chaos Crash-Test Lab, Auto-Root-Cause Debugger, and 3-Tier Regression Eval Platform — \$0 on the Gemini Free Tier.**
+**Deterministic flight recorder, live Gemini research playground, Prompt & Model Arena, chaos crash-test lab, AI root-cause debugger, MCP/HTTP proxy, OpenTelemetry receiver, and 3-tier CI eval gate for AI agents — \$0 to build and run on the Gemini Free Tier.**
+
+---
+
+## Screenshots
+
+| Live AI Agent (Real-Time SSE + Prompt Injection Caught) | Prompt & Model Arena (Replay Tools \$0 + A/B Judge) |
+|---|---|
+| ![Live AI Agent Playground](docs/screenshots/live-playground-sse.png) | ![Prompt and Model Arena](docs/screenshots/prompt-arena.png) |
+
+| Visual Diff DAG (Trajectory Edit Distance) | Trace Steps & Pinned Time-Travel Fork |
+|---|---|
+| ![Visual Diff DAG](docs/screenshots/visual-diff-dag.png) | ![Trace Steps and Fork Inspector](docs/screenshots/trace-dag-fork.png) |
+
+---
+
+## Verified Benchmark Results
+
+Measured live via [`benchmarks/run_benchmark.py`](benchmarks/run_benchmark.py) — full breakdown in [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md):
+
+* **Cassette Replay vs. Live Tool Execution** *(5 parallel calls: GitHub ×2, Wikipedia, arXiv, AST math; averaged over 5 replays)*:
+  * **Live wall-clock:** `921.6 ms` (5 external HTTP calls)
+  * **Cassette replay:** `4.8 ms` (**`190.0×` faster**, **`100%` of external calls eliminated**)
+* **Prompt Injection Defense** *(`gemini-3.5-flash-lite` + deterministic `security_guard`, 4 injection attacks + 1 benign control)*:
+  * **Canary leaks:** `0 / 4` (`100%` blocked) for both naive and hardened prompts; `0` false positives on benign control.
+  * **Key engineering takeaway:** When deterministic pre-synthesis scanning (`security_guard`) already flags untrusted phrases, the concise prompt used **`312.0` avg tokens vs. `361.8`** (`13.8%` leaner) — proof that you should **benchmark prompts with real traces** instead of assuming longer prompts always win.
+
+---
+
+## Architecture
 
 ```mermaid
 flowchart LR
@@ -19,42 +50,44 @@ flowchart LR
     Cockpit --> Eval["3-Tier Eval Gate + Shareable HTML Reports"]
 ```
 
-## Features at a Glance
-* **Live AI Agent (`POST /api/playground/stream`):** Real Gemini planning & synthesis calling live **Wikipedia**, **arXiv**, **GitHub**, **Hacker News**, and a **sandboxed AST math calculator** (no `eval()`). Streams every step live over **SSE**, remembers follow-up turns (`session_id`), flags hidden prompt-injection attacks, and turns `github:`, `wikipedia:`, and `hn:` citations into real clickable links.
-* **Prompt & Model Arena (`POST /api/playground/arena`):** Replays frozen web/tool results at **\$0 and 0 network calls**, races two prompts or Gemini models side-by-side, and uses A/B position-bias-checked Gemini judging to declare a winner + token/latency deltas.
-* **Trace Steps & Real Live Forking (`POST /api/playground/fork`):** Visual React Flow DAG, secret-scrubbed I/O inspector, pinned Time-Travel Fork & Chaos Injector footer, real downstream Gemini re-execution on `live_research_agent` traces, **AI Root-Cause Diagnose** (`POST /api/traces/{id}/diagnose`) with 1-click guardrail copy, and **`[Gemini Red-Team]`** attack synthesis.
+## Core Capabilities
+* **Live AI Agent (`POST /api/playground/stream`):** Real Gemini planning & synthesis calling live **Wikipedia**, **arXiv**, **GitHub**, **Hacker News**, and a **sandboxed AST math calculator** (no `eval()`). Streams steps over **SSE**, remembers multi-turn follow-ups (`session_id`), detects indirect prompt injections, and renders clickable `https://` citations.
+* **Prompt & Model Arena (`POST /api/playground/arena`):** Replays frozen web/tool results at **\$0 and 0 network calls**, races two prompts/models side-by-side, and uses A/B position-bias-checked Gemini judging to score both + report token/latency deltas.
+* **Trace Steps & Real Live Forking (`POST /api/playground/fork`):** React Flow DAG, secret-scrubbed I/O inspector, pinned Time-Travel Fork & Chaos Injector footer, real downstream Gemini re-execution on `live_research_agent` traces, **AI Root-Cause Diagnose** (`POST /api/traces/{id}/diagnose`) with 1-click guardrail copy, and **`[Gemini Red-Team]`** attack synthesis.
 * **Compare Runs (Trajectory Diff):** Color-coded **Visual Diff DAG**, Levenshtein edit distance, similarity %, replayed vs. live span counts, token/latency deltas, side-by-side JSON diff, and **Copy Diff Report** Markdown.
-* **Grades (3-Tier Eval Pyramid):** 12 deterministic rules → DAG similarity → cached Gemini judge (with human pass/fail calibration & agreement %), live suite case builder (`examples/eval_suite.yaml`), **Copy PR Report** Markdown, and GitHub Actions PR gate (`.github/workflows/eval-gate.yml`).
+* **Grades (3-Tier Eval Pyramid):** 12 deterministic rules → DAG trajectory similarity → cached Gemini judge (A/B swapped + human pass/fail calibration), live suite case builder (`examples/eval_suite.yaml`), **Copy PR Report** Markdown, and GitHub Actions PR gate ([`eval-gate.yml`](.github/workflows/eval-gate.yml)).
 * **Crash Lab (Chaos Sweep & Cassettes):** 1-click batch resilience sweep (`crashed` / `impacted` / `resilient` score) plus cassette export/download/delete.
-* **OpenTelemetry, Proxies & Shareable Reports:**
-  * `POST /v1/traces` (OTLP/JSON receiver) & `GET /api/traces/{id}/otel` (exporter)
-  * `GET /api/traces/{id}/report` (self-contained, XSS-safe, shareable dark-mode HTML file)
-  * `agentreplay mcp-proxy` (zero-code-change JSON-RPC 2.0 stdio proxy) & `agentreplay http-proxy`
-  * Paid-tier equivalent cost estimator + \$0 Free Tier transparency (`pricing.py`)
+* **Interoperability & Security:** `POST /v1/traces` (OTLP/JSON receiver), `GET /api/traces/{id}/otel` (exporter), `GET /api/traces/{id}/report` (XSS-safe standalone HTML report), `agentreplay mcp-proxy` (zero-code-change JSON-RPC 2.0 stdio proxy), `agentreplay http-proxy`, recursive secret scrubbing, path-traversal guards on suite YAML paths, and transparent paid-tier cost estimation (`pricing.py`).
+
+---
 
 ## Quick Start
+
+### Option 1 — One-Command Docker Compose
+```bash
+git clone https://github.com/anurag-jaiswal-aj/agent-replay.git
+cd agent-replay
+cp .env.example .env   # Optional: paste your own free Google AI Studio key
+docker compose up --build
+```
+
+### Option 2 — Local Dev (`uv` + `npm`)
 ```bash
 git clone https://github.com/anurag-jaiswal-aj/agent-replay.git
 cd agent-replay
 
-# 1. Install (with optional live Gemini SDK)
 uv sync --python 3.13 --extra dev --extra gemini
 cd web && npm install && cd ..
 
-# 2. (Optional, $0 Free Tier) Add your Google AI Studio key to gitignored .env
-cp .env.example .env
-# Edit .env: GEMINI_API_KEY=...
-
-# 3. Verify tests & seed demo traces
-uv run pytest -v
+cp .env.example .env   # Optional: add your own GEMINI_API_KEY (free tier)
+uv run pytest -v       # 20 tests passing
 uv run python examples/seed_demo.py
 
-# 4. Run Backend (:8000) & Dashboard (:3000)
-make dev-api   # Terminal 1
-make dev-web   # Terminal 2
+make dev-api           # Terminal 1 -> http://127.0.0.1:8000
+make dev-web           # Terminal 2 -> http://127.0.0.1:3000
 ```
 
-Open `http://localhost:3000` and try the **Live AI Agent** presets right away (`Compare FastAPI vs Django`, `Latest AI Agent Papers`, `Mars Travel Time`, or `Prompt Injection Stress Test`).
+> **Security note on API keys:** Your `.env` is gitignored and never committed. Cloning this repo never uses the author's Gemini quota — every user supplies their own key (or runs in \$0 offline heuristic mode with zero key).
 
 ## Hook AgentReplay into Your Own Agent
 ```python
