@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -35,7 +36,17 @@ app.add_middleware(
 )
 
 
+def _load_env_if_needed() -> None:
+    """Load `.env` from cwd/project root so adding GEMINI_API_KEY takes effect without code edits."""
+    if not os.environ.get("GEMINI_API_KEY"):
+        load_dotenv(override=False)
+
+
+_load_env_if_needed()
+
+
 def _get_store() -> TraceStore:
+    _load_env_if_needed()
     db_path = os.environ.get("AGENT_REPLAY_DB", DEFAULT_DB_PATH)
     return TraceStore(db_path)
 
@@ -140,6 +151,7 @@ class EvalSuiteSaveRequest(BaseModel):
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
+    _load_env_if_needed()
     return {
         "status": "ok",
         "version": "1.0.0",

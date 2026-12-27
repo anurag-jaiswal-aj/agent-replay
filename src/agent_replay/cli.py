@@ -6,8 +6,11 @@ from typing import Optional
 
 import typer
 import uvicorn
+from dotenv import load_dotenv
 from rich.console import Console
 from rich.table import Table
+
+load_dotenv(override=False)
 
 from .evals import load_suite_yaml, render_eval_markdown, run_eval_suite
 from .models import ChaosRule

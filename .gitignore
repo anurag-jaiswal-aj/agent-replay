@@ -18,6 +18,7 @@ web/next-env.d.ts
 .agentreplay/
 .env
 .env.*
+!.env.example
 eval-report.md
 
 # OS / editors
