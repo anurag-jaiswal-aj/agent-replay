@@ -19,6 +19,7 @@ import type { ChatTurn, PlaygroundPreset, PlaygroundPresetsResponse, StreamEvent
 
 function resolveCitationUrl(raw: string): string | null {
   const c = raw.trim().replace(/^\[|\]$/g, "");
+  if (c.startsWith("http://arxiv.org/")) return c.replace("http://", "https://");
   if (c.startsWith("http://") || c.startsWith("https://")) return c;
   if (c.startsWith("github:")) {
     const repo = c.slice("github:".length).trim();
@@ -64,7 +65,9 @@ export function PlaygroundPanel({
   onSendToArena: (traceId: string) => void;
 }) {
   const [question, setQuestion] = useState(
-    "Compare the GitHub stars, forks, open issues, and license of fastapi/fastapi and django/django."
+    chatTurns.length > 0
+      ? ""
+      : "Compare the GitHub stars, forks, open issues, and license of fastapi/fastapi and django/django."
   );
   const [systemPrompt, setSystemPrompt] = useState(config?.default_system_prompt || "");
   const [model, setModel] = useState(config?.default_model || "gemini-3.5-flash-lite");
@@ -78,8 +81,28 @@ export function PlaygroundPanel({
     setVersionTag(`live-${p.id}`);
   };
 
-  // Merge span_start/span_end events into a live timeline.
+  // Merge span_start/span_end events during live run; once finished, reconcile from persisted trace spans
+  // so no trailing event can ever remain stuck on "running".
   const timeline = React.useMemo(() => {
+    if (!busy && lastRun && liveEvents.some((e) => e.event === "complete")) {
+      return lastRun.spans.map(
+        (sp): StreamEvent => ({
+          event: "span_end",
+          span_id: sp.id,
+          seq: sp.seq,
+          name: sp.name,
+          span_type: sp.span_type,
+          status: sp.status === "error" ? "error" : "ok",
+          latency_ms: sp.latency_ms,
+          tokens_in: sp.tokens_in,
+          tokens_out: sp.tokens_out,
+          model: sp.model,
+          chaos_applied: sp.chaos_applied,
+          replayed: Boolean(sp.replayed_from_span_id),
+          error: sp.error,
+        })
+      );
+    }
     const map = new Map<string, StreamEvent>();
     for (const e of liveEvents) {
       if ((e.event === "span_start" || e.event === "span_end") && e.span_id) {
@@ -87,7 +110,7 @@ export function PlaygroundPanel({
       }
     }
     return Array.from(map.values()).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
-  }, [liveEvents]);
+  }, [liveEvents, busy, lastRun]);
 
   const out = (lastRun?.trace.final_output || null) as {
     summary?: string;
