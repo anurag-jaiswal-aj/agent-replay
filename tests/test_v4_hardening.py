@@ -9,7 +9,15 @@ from fastapi.testclient import TestClient
 
 from agent_replay import TraceStore, trace, trace_run, wrap_gemini, wrap_openai
 from agent_replay.api import _cors_origins, app
-from agent_replay.evals import compute_pass_at_k, summarize_trials
+from agent_replay.evals import (
+    compute_pass_at_k,
+    render_eval_markdown,
+    run_eval_suite_trials,
+    summarize_trials,
+)
+from agent_replay.models import DeterministicRule, EvalCase, EvalSuite
+from typer.testing import CliRunner
+from agent_replay.cli import app as cli_app
 from agent_replay.llm_retry import call_with_backoff
 from agent_replay.routers.deps import close_all_stores, get_store
 from agent_replay.runner import run_target_agent
@@ -163,3 +171,73 @@ def test_v4_health_version(tmp_path: Path, monkeypatch) -> None:
     client = TestClient(app)
     assert client.get("/api/health").json()["version"] == "4.0.0"
     close_all_stores()
+
+
+def test_run_eval_suite_trials_pass_at_k_and_cli(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    db_file = tmp_path / "trials.db"
+    store = TraceStore(db_file)
+
+    @trace(name="lookup_step", span_type="tool")
+    def lookup_step(q: str) -> str:
+        return f"result for {q} source: KB-101"
+
+    with trace_run("trial_agent", store, version_tag="baseline", tags=["base"]) as tr:
+        tr.final_output = lookup_step("refund")
+
+    suite = EvalSuite(
+        name="trials-test",
+        agent_name="trial_agent",
+        use_judge=False,
+        fail_below=0.75,
+        cases=[
+            EvalCase(
+                id="c1",
+                name="has_tool_and_citation",
+                baseline_tag="base",
+                candidate_tag="base",
+                rules=[
+                    DeterministicRule(kind="required_tool", value="lookup_step"),
+                    DeterministicRule(kind="citation_required", value=True),
+                ],
+            )
+        ],
+    )
+    run, summary = run_eval_suite_trials(store, suite, trials=3, fail_below=0.75)
+    assert run.passed_gate is True
+    assert summary["trials"] == 3
+    assert summary["overall"]["n"] == 3
+    assert summary["overall"]["pass_at_1"] == 1.0
+    assert summary["overall"]["pass_at_k"] == 1.0
+    assert summary["overall"]["p50_ms"] >= 0.0
+    md = render_eval_markdown(run, trial_summary=summary)
+    assert "Multi-Trial Statistics (n=3)" in md
+    assert "pass@3" in md
+
+    suite_file = tmp_path / "suite.yaml"
+    suite_file.write_text(
+        """
+name: cli-trials-suite
+agent_name: trial_agent
+fail_below: 0.75
+use_judge: false
+cases:
+  - id: c1
+    name: has_lookup
+    baseline_tag: base
+    candidate_tag: base
+    rules:
+      - kind: required_tool
+        value: lookup_step
+""",
+        encoding="utf-8",
+    )
+    report_file = tmp_path / "report.md"
+    result = CliRunner().invoke(
+        cli_app,
+        ["eval", str(suite_file), "--db", str(db_file), "--trials", "3", "--report", str(report_file)],
+    )
+    assert result.exit_code == 0, result.output
+    assert "Multi-Trial Summary (n=3)" in result.output
+    assert "Multi-Trial Statistics (n=3)" in report_file.read_text(encoding="utf-8")
+    store.close()

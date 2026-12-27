@@ -13,7 +13,7 @@ from rich.table import Table
 _repo_env = Path(__file__).resolve().parents[2] / ".env"
 load_dotenv(dotenv_path=_repo_env if _repo_env.exists() else None, override=False)
 
-from .evals import load_suite_yaml, render_eval_markdown, run_eval_suite
+from .evals import load_suite_yaml, render_eval_markdown, run_eval_suite_trials
 from .models import ChaosRule
 from .redteam import generate_redteam_rules
 from .replay import diff_traces, fork_trace_snapshot
@@ -108,15 +108,42 @@ def eval(
     suite_path: str = typer.Argument(..., help="Path to eval_suite.yaml"),
     db: str = typer.Option(DEFAULT_DB_PATH, "--db"),
     fail_below: Optional[float] = typer.Option(None, "--fail-below", help="Minimum passing overall score."),
+    trials: int = typer.Option(1, "--trials", min=1, help="Number of repeated trials to compute mean ± std, pass@1, pass@k, and p50/p95 latency."),
     use_judge: bool = typer.Option(False, "--judge", help="Enable LLM-as-a-Judge tier (uses Gemini if key set)."),
     report: Optional[str] = typer.Option(None, "--report", help="Write Markdown PR summary to this path."),
 ) -> None:
     """Run a 3-tier regression eval suite and optionally fail CI below threshold."""
     store = TraceStore(db)
     suite = load_suite_yaml(suite_path)
-    run = run_eval_suite(store, suite, fail_below=fail_below, use_judge=True if use_judge else None)
-    md = render_eval_markdown(run)
+    run, summary = run_eval_suite_trials(
+        store,
+        suite,
+        trials=trials,
+        fail_below=fail_below,
+        use_judge=True if use_judge else None,
+    )
+    md = render_eval_markdown(run, trial_summary=summary if trials > 1 else None)
     console.print(md)
+    if trials > 1:
+        ov = summary["overall"]
+        table = Table(title=f"Multi-Trial Summary (n={ov['n']})")
+        table.add_column("Case")
+        table.add_column("Mean ± Std", justify="right")
+        table.add_column("pass@1", justify="right")
+        table.add_column(f"pass@{ov['k']}", justify="right")
+        for cs in summary["cases"]:
+            table.add_row(
+                cs["case_name"],
+                f"{cs['mean']:.1%} ± {cs['std']:.1%}",
+                f"{cs['pass_at_1']:.1%}",
+                f"{cs['pass_at_k']:.1%}",
+            )
+        console.print(table)
+        console.print(
+            f"[bold]Overall:[/bold] mean={ov['mean']:.1%} ± {ov['std']:.1%} · "
+            f"pass@1={ov['pass_at_1']:.1%} · pass@{ov['k']}={ov['pass_at_k']:.1%} · "
+            f"p50={ov['p50_ms']:.1f}ms · p95={ov['p95_ms']:.1f}ms"
+        )
     if report:
         Path(report).write_text(md, encoding="utf-8")
         console.print(f"Wrote report to [green]{report}[/green]")

@@ -15,26 +15,8 @@ import {
   Workflow,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { formatCitationLabel, resolveCitationUrl } from "@/lib/citations";
 import type { ChatTurn, PlaygroundPreset, PlaygroundPresetsResponse, StreamEvent, TraceDetail } from "@/lib/types";
-
-function resolveCitationUrl(raw: string): string | null {
-  const c = raw.trim().replace(/^\[|\]$/g, "");
-  if (c.startsWith("http://arxiv.org/")) return c.replace("http://", "https://");
-  if (c.startsWith("http://") || c.startsWith("https://")) return c;
-  if (c.startsWith("github:")) {
-    const repo = c.slice("github:".length).trim();
-    if (/^[A-Za-z0-9_.\-]+\/[A-Za-z0-9_.\-]+$/.test(repo)) return `https://github.com/${repo}`;
-  }
-  if (c.startsWith("wikipedia:")) {
-    const title = c.slice("wikipedia:".length).trim().replace(/\s+/g, "_");
-    if (title) return `https://en.wikipedia.org/wiki/${encodeURIComponent(title)}`;
-  }
-  if (c.startsWith("hn:")) {
-    const id = c.slice("hn:".length).trim();
-    if (/^\d+$/.test(id)) return `https://news.ycombinator.com/item?id=${id}`;
-  }
-  return null;
-}
 
 export function PlaygroundPanel({
   config,
@@ -389,7 +371,7 @@ export function PlaygroundPanel({
                     className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2 py-1 font-mono text-[10px] text-sky-300 hover:border-sky-400"
                   >
                     <ExternalLink className="h-2.5 w-2.5" />
-                    {c.replace(/^https?:\/\//, "").slice(0, 52)}
+                    {formatCitationLabel(c)}
                   </a>
                 ) : (
                   <span key={idx} className="rounded-md border border-[#2a3449] bg-[#111622] px-2 py-1 font-mono text-[10px] text-slate-300">

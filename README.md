@@ -55,7 +55,7 @@ flowchart LR
 * **Prompt & Model Arena (`POST /api/playground/arena`):** Replays frozen web/tool results at **\$0 and 0 network calls**, races two prompts/models side-by-side, and uses A/B position-bias-checked Gemini judging to score both + report token/latency deltas.
 * **Trace Steps & Real Live Forking (`POST /api/playground/fork`):** React Flow DAG, secret-scrubbed I/O inspector, pinned Time-Travel Fork & Chaos Injector footer, real downstream Gemini re-execution on `live_research_agent` traces, **AI Root-Cause Diagnose** (`POST /api/traces/{id}/diagnose`) with 1-click guardrail copy, and **`[Gemini Red-Team]`** attack synthesis.
 * **Compare Runs (Trajectory Diff):** Color-coded **Visual Diff DAG**, Levenshtein edit distance, similarity %, replayed vs. live span counts, token/latency deltas, side-by-side JSON diff, and **Copy Diff Report** Markdown.
-* **Grades (3-Tier Eval Pyramid):** 12 deterministic rules → DAG trajectory similarity → cached Gemini judge (A/B swapped + human pass/fail calibration), live suite case builder (`examples/eval_suite.yaml`), **Copy PR Report** Markdown, and GitHub Actions PR gate ([`eval-gate.yml`](.github/workflows/eval-gate.yml)).
+* **Grades (3-Tier Eval Pyramid):** 12 deterministic rules → DAG trajectory similarity → cached Gemini judge (A/B swapped + human pass/fail calibration), multi-trial statistics (`agentreplay eval --trials k` → `mean ± std`, unbiased `pass@1` / `pass@k`, `p50`/`p95` latency), live suite case builder (`examples/eval_suite.yaml`), **Copy PR Report** Markdown, and GitHub Actions PR gate ([`eval-gate.yml`](.github/workflows/eval-gate.yml)).
 * **Crash Lab (Chaos Sweep & Cassettes):** 1-click batch resilience sweep (`crashed` / `impacted` / `resilient` score) plus cassette export/download/delete.
 * **Interoperability & Security:** `POST /v1/traces` (OTLP/JSON receiver), `GET /api/traces/{id}/otel` (exporter), `GET /api/traces/{id}/report` (XSS-safe standalone HTML report), `agentreplay mcp-proxy` (zero-code-change JSON-RPC 2.0 stdio proxy), `agentreplay http-proxy`, recursive secret scrubbing, path-traversal guards on suite YAML paths, and transparent paid-tier cost estimation (`pricing.py`).
 
@@ -68,7 +68,7 @@ flowchart LR
 git clone https://github.com/anurag-jaiswal-aj/agent-replay.git
 cd agent-replay
 cp .env.example .env   # Optional: paste your own free Google AI Studio key
-docker compose up --build
+docker compose up --build  # Auto-seeds demo DB volume -> :8000/api/health & :3000
 ```
 
 ### Option 2 — Local Dev (`uv` + `npm`)
@@ -80,7 +80,8 @@ uv sync --python 3.13 --extra dev --extra gemini
 cd web && npm install && cd ..
 
 cp .env.example .env   # Optional: add your own GEMINI_API_KEY (free tier)
-uv run pytest -v       # 20 tests passing
+uv run pytest -v       # 27 Python tests passing
+(cd web && npm test)   # 7 TypeScript unit tests passing (node --test)
 uv run python examples/seed_demo.py
 
 make dev-api           # Terminal 1 -> http://127.0.0.1:8000

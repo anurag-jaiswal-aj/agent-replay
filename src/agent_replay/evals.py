@@ -5,6 +5,7 @@ import math
 import os
 import re
 import statistics
+import time
 from pathlib import Path
 from typing import Any
 
@@ -20,21 +21,28 @@ def compute_pass_at_k(n: int, c: int, k: int) -> float:
     return round(1.0 - (math.comb(n - c, k) / math.comb(n, k)), 4)
 
 
-def summarize_trials(scores: list[float], latencies_ms: list[float], pass_threshold: float = 0.75) -> dict[str, Any]:
+def summarize_trials(
+    scores: list[float],
+    latencies_ms: list[float],
+    pass_threshold: float = 0.75,
+    k: int = 3,
+) -> dict[str, Any]:
     """Compute statistical summary (mean, std, p50/p95 latency, pass@1, pass@k) across repeated trials."""
     if not scores:
-        return {"n": 0, "mean": 0.0, "std": 0.0, "pass_at_1": 0.0, "pass_at_k": 0.0, "p50_ms": 0.0, "p95_ms": 0.0}
+        return {"n": 0, "k": 0, "mean": 0.0, "std": 0.0, "pass_at_1": 0.0, "pass_at_k": 0.0, "p50_ms": 0.0, "p95_ms": 0.0}
     n = len(scores)
+    effective_k = max(1, min(n, k))
     passed = sum(1 for s in scores if s >= pass_threshold)
     sorted_lat = sorted(latencies_ms) if latencies_ms else [0.0]
     p50 = sorted_lat[min(len(sorted_lat) - 1, int(0.50 * (len(sorted_lat) - 1)))]
     p95 = sorted_lat[min(len(sorted_lat) - 1, math.ceil(0.95 * len(sorted_lat)) - 1)]
     return {
         "n": n,
+        "k": effective_k,
         "mean": round(statistics.mean(scores), 4),
         "std": round(statistics.pstdev(scores), 4) if n > 1 else 0.0,
         "pass_at_1": compute_pass_at_k(n, passed, 1),
-        "pass_at_k": compute_pass_at_k(n, passed, min(n, 3)),
+        "pass_at_k": compute_pass_at_k(n, passed, effective_k),
         "p50_ms": round(p50, 2),
         "p95_ms": round(p95, 2),
     }
@@ -497,7 +505,63 @@ def run_eval_suite(
     return store.save_eval_run(run)
 
 
-def render_eval_markdown(run: EvalRun) -> str:
+def run_eval_suite_trials(
+    store: TraceStore,
+    suite: EvalSuite,
+    *,
+    trials: int = 1,
+    fail_below: float | None = None,
+    use_judge: bool | None = None,
+    git_sha: str | None = None,
+) -> tuple[EvalRun, dict[str, Any]]:
+    """Run an eval suite `trials` times and aggregate mean ± std, pass@1, pass@k, and latency percentiles."""
+    if trials < 1:
+        raise ValueError("trials must be >= 1")
+    threshold = fail_below if fail_below is not None else suite.fail_below
+    scores: list[float] = []
+    latencies_ms: list[float] = []
+    per_case_scores: dict[str, list[float]] = {}
+    per_case_names: dict[str, str] = {}
+    last_run: EvalRun | None = None
+
+    for _ in range(trials):
+        t0 = time.perf_counter()
+        run = run_eval_suite(
+            store,
+            suite,
+            fail_below=fail_below,
+            use_judge=use_judge,
+            git_sha=git_sha,
+        )
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        scores.append(run.overall_score)
+        latencies_ms.append(elapsed_ms)
+        for res in run.results:
+            per_case_scores.setdefault(res.case_id, []).append(res.combined_score)
+            per_case_names[res.case_id] = res.case_name
+        last_run = run
+
+    assert last_run is not None
+    overall_stats = summarize_trials(scores, latencies_ms, pass_threshold=threshold, k=min(trials, 3))
+    cases_stats = [
+        {
+            "case_id": case_id,
+            "case_name": per_case_names[case_id],
+            **summarize_trials(c_scores, latencies_ms, pass_threshold=threshold, k=min(trials, 3)),
+        }
+        for case_id, c_scores in per_case_scores.items()
+    ]
+    return last_run, {
+        "trials": trials,
+        "threshold": threshold,
+        "scores": scores,
+        "latencies_ms": [round(x, 2) for x in latencies_ms],
+        "overall": overall_stats,
+        "cases": cases_stats,
+    }
+
+
+def render_eval_markdown(run: EvalRun, trial_summary: dict[str, Any] | None = None) -> str:
     gate = "PASS" if run.passed_gate else "FAIL"
     lines = [
         f"## AgentReplay Eval Gate: **{gate}** ({run.overall_score:.1%} vs threshold {run.fail_below:.0%})",
@@ -507,10 +571,21 @@ def render_eval_markdown(run: EvalRun) -> str:
         f"- **Avg DAG similarity:** {run.avg_trajectory_similarity:.1%}",
         f"- **Avg judge score:** {f'{run.avg_judge_score:.1%}' if run.avg_judge_score is not None else 'n/a'}",
         f"- **Judge ↔ Human agreement:** {f'{run.judge_human_agreement:.1%}' if run.judge_human_agreement is not None else 'uncalibrated'}",
-        "",
-        "| Case | Status | Det | DAG Sim | Judge | Combined | Notes |",
-        "|---|---|---:|---:|---:|---:|---|",
     ]
+    if trial_summary and trial_summary.get("trials", 1) > 1:
+        ov = trial_summary["overall"]
+        lines.extend(
+            [
+                f"- **Multi-trial ({ov['n']} trials):** mean {ov['mean']:.1%} ± {ov['std']:.1%} · pass@1 {ov['pass_at_1']:.1%} · pass@{ov['k']} {ov['pass_at_k']:.1%} · p50 {ov['p50_ms']:.1f}ms · p95 {ov['p95_ms']:.1f}ms",
+            ]
+        )
+    lines.extend(
+        [
+            "",
+            "| Case | Status | Det | DAG Sim | Judge | Combined | Notes |",
+            "|---|---|---:|---:|---:|---:|---|",
+        ]
+    )
     for r in run.results:
         failed_msgs = [a.message for a in r.assertions if not a.passed]
         notes = "; ".join(failed_msgs) if failed_msgs else (r.judge_verdict.reasoning[:80] if r.judge_verdict else "All checks passed")
@@ -518,4 +593,19 @@ def render_eval_markdown(run: EvalRun) -> str:
         lines.append(
             f"| {r.case_name} | {'PASS' if r.passed else 'FAIL'} | {r.deterministic_score:.2f} | {r.trajectory_score:.2f} | {j} | {r.combined_score:.2f} | {notes} |"
         )
+    if trial_summary and trial_summary.get("trials", 1) > 1 and trial_summary.get("cases"):
+        k_val = trial_summary["overall"]["k"]
+        lines.extend(
+            [
+                "",
+                f"### Multi-Trial Statistics (n={trial_summary['trials']})",
+                "",
+                f"| Case | Mean ± Std | pass@1 | pass@{k_val} |",
+                "|---|---:|---:|---:|",
+            ]
+        )
+        for cs in trial_summary["cases"]:
+            lines.append(
+                f"| {cs['case_name']} | {cs['mean']:.1%} ± {cs['std']:.1%} | {cs['pass_at_1']:.1%} | {cs['pass_at_k']:.1%} |"
+            )
     return "\n".join(lines) + "\n"
