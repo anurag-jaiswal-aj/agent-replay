@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 import copy
+import inspect
 import json
+from pathlib import Path
 from typing import Any, Callable
 
 from .chaos import ChaosInjector
 from .models import (
+    Cassette,
     ChaosRule,
     ReplayMode,
     Span,
@@ -37,7 +41,83 @@ def levenshtein_distance(seq_a: list[str], seq_b: list[str]) -> int:
     return prev[-1]
 
 
-def replay_trace(
+def _run_replay_with_spans(
+    store: TraceStore,
+    agent_name: str,
+    input_summary: str,
+    fixtures: list[Span],
+    agent_fn: Callable[[], Any],
+    *,
+    parent_trace_id: str | None = None,
+    mode: ReplayMode = "strict_hash",
+    allow_live_fallback: bool = False,
+    fork_from_span_id: str | None = None,
+    span_overrides: dict[str, Any] | None = None,
+    chaos_rules: list[ChaosRule] | None = None,
+    version_tag: str = "replay",
+    tags: list[str] | None = None,
+    metadata: dict[str, Any] | None = None,
+    seed: int = 42,
+) -> tuple[Trace, Any]:
+    fork_seq: int | None = None
+    if fork_from_span_id:
+        match = next((s for s in fixtures if s.id == fork_from_span_id), None)
+        if not match:
+            raise KeyError(f"Span {fork_from_span_id} not found in replay fixtures")
+        fork_seq = match.seq
+
+    injector = ChaosInjector(chaos_rules or [], seed=seed) if chaos_rules else None
+    replay_ctx = ReplayContext(
+        fixtures=fixtures,
+        mode=mode,
+        allow_live_fallback=allow_live_fallback,
+        fork_from_seq=fork_seq,
+        fork_from_span_id=fork_from_span_id,
+        span_overrides=span_overrides or {},
+        chaos=injector,
+    )
+    run_tags = list(dict.fromkeys([*(tags or []), "replay" if not fork_from_span_id else "fork"]))
+    if chaos_rules:
+        run_tags.append("chaos")
+
+    def _invoke() -> Any:
+        res = agent_fn()
+        if inspect.isawaitable(res):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                return asyncio.run(res)  # type: ignore[arg-type]
+            # Close the coroutine so Python doesn't emit RuntimeWarning.
+            if inspect.iscoroutine(res):
+                res.close()
+            raise RuntimeError(
+                "replay_trace() received an async callable inside a running event loop; "
+                "use `await areplay_trace(...)` instead."
+            )
+        return res
+
+    result: Any = None
+    with trace_run(
+        agent_name=agent_name,
+        store=store,
+        input_summary=input_summary,
+        version_tag=version_tag,
+        tags=run_tags,
+        metadata={"replayed_from": parent_trace_id, "mode": mode, **(metadata or {})},
+        parent_trace_id=parent_trace_id,
+        fork_from_span_id=fork_from_span_id,
+        replay=replay_ctx,
+        chaos=injector,
+    ) as tr:
+        result = _invoke()
+        tr.final_output = scrub_data(result)
+
+    saved = store.get_trace(tr.id)
+    assert saved is not None
+    return saved, result
+
+
+async def areplay_trace(
     store: TraceStore,
     source_trace_id: str,
     agent_fn: Callable[[], Any],
@@ -51,29 +131,23 @@ def replay_trace(
     tags: list[str] | None = None,
     seed: int = 42,
 ) -> tuple[Trace, Any]:
-    """Re-run `agent_fn` against a recorded trace cassette.
-
-    Defaults to strict hash matching (`mode="strict_hash"`, `allow_live_fallback=False`):
-    a changed argument or missing recorded call raises `ReplayMissError` rather than
-    returning stale output or invoking live tools.
-    """
+    """Async counterpart to `replay_trace()` for awaiting coroutine agents (C7 fix)."""
     detail = store.get_trace_detail(source_trace_id)
     if not detail:
         raise KeyError(f"Trace not found: {source_trace_id}")
-
     fork_seq: int | None = None
     if fork_from_span_id:
         match = next((s for s in detail.spans if s.id == fork_from_span_id), None)
         if not match:
             raise KeyError(f"Span {fork_from_span_id} not found in trace {source_trace_id}")
         fork_seq = match.seq
-
     injector = ChaosInjector(chaos_rules or [], seed=seed) if chaos_rules else None
     replay_ctx = ReplayContext(
         fixtures=detail.spans,
         mode=mode,
         allow_live_fallback=allow_live_fallback,
         fork_from_seq=fork_seq,
+        fork_from_span_id=fork_from_span_id,
         span_overrides=span_overrides or {},
         chaos=injector,
     )
@@ -94,12 +168,178 @@ def replay_trace(
         replay=replay_ctx,
         chaos=injector,
     ) as tr:
-        result = agent_fn()
+        res = agent_fn()
+        result = await res if inspect.isawaitable(res) else res
         tr.final_output = scrub_data(result)
 
     saved = store.get_trace(tr.id)
     assert saved is not None
     return saved, result
+
+
+def replay_trace(
+    store: TraceStore,
+    source_trace_id: str,
+    agent_fn: Callable[[], Any],
+    *,
+    mode: ReplayMode = "strict_hash",
+    allow_live_fallback: bool = False,
+    fork_from_span_id: str | None = None,
+    span_overrides: dict[str, Any] | None = None,
+    chaos_rules: list[ChaosRule] | None = None,
+    version_tag: str = "replay",
+    tags: list[str] | None = None,
+    seed: int = 42,
+) -> tuple[Trace, Any]:
+    """Re-run sync or async `agent_fn` against a recorded trace cassette.
+
+    Defaults to strict hash matching (`mode="strict_hash"`, `allow_live_fallback=False`):
+    a changed argument or missing recorded call raises `ReplayMissError` rather than
+    returning stale output or invoking live tools.
+    """
+    detail = store.get_trace_detail(source_trace_id)
+    if not detail:
+        raise KeyError(f"Trace not found: {source_trace_id}")
+
+    return _run_replay_with_spans(
+        store,
+        detail.trace.agent_name,
+        detail.trace.input_summary,
+        detail.spans,
+        agent_fn,
+        parent_trace_id=source_trace_id,
+        mode=mode,
+        allow_live_fallback=allow_live_fallback,
+        fork_from_span_id=fork_from_span_id,
+        span_overrides=span_overrides,
+        chaos_rules=chaos_rules,
+        version_tag=version_tag,
+        tags=tags,
+        seed=seed,
+    )
+
+
+def replay_cassette(
+    cassette_source: Cassette | dict[str, Any] | str | Path,
+    agent_fn: Callable[[], Any],
+    *,
+    store: TraceStore | None = None,
+    mode: ReplayMode = "strict_hash",
+    allow_live_fallback: bool = False,
+    fork_from_span_id: str | None = None,
+    span_overrides: dict[str, Any] | None = None,
+    chaos_rules: list[ChaosRule] | None = None,
+    version_tag: str = "cassette-replay",
+    tags: list[str] | None = None,
+    seed: int = 42,
+) -> tuple[Trace, Any]:
+    """Replay `agent_fn` directly against a committed JSON cassette file (S5 fix)."""
+    import tempfile
+
+    cassette, spans = TraceStore.load_cassette_spans(cassette_source)
+    owns_store = store is None
+    if store is None:
+        tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        tmp.close()
+        active_store = TraceStore(tmp.name)
+    else:
+        active_store = store
+    try:
+        return _run_replay_with_spans(
+            active_store,
+            cassette.agent_name,
+            f"Cassette {cassette.name}",
+            spans,
+            agent_fn,
+            parent_trace_id=None,
+            mode=mode,
+            allow_live_fallback=allow_live_fallback,
+            fork_from_span_id=fork_from_span_id,
+            span_overrides=span_overrides,
+            chaos_rules=chaos_rules or cassette.chaos_rules,
+            version_tag=version_tag,
+            tags=list(dict.fromkeys([*(tags or []), "cassette"])),
+            metadata={"cassette_id": cassette.id, "cassette_name": cassette.name},
+            seed=seed,
+        )
+    finally:
+        if owns_store:
+            active_store.close()
+            try:
+                Path(active_store.db_path).unlink(missing_ok=True)
+            except Exception:
+                pass
+
+
+async def areplay_cassette(
+    cassette_source: Cassette | dict[str, Any] | str | Path,
+    agent_fn: Callable[[], Any],
+    *,
+    store: TraceStore | None = None,
+    mode: ReplayMode = "strict_hash",
+    allow_live_fallback: bool = False,
+    fork_from_span_id: str | None = None,
+    span_overrides: dict[str, Any] | None = None,
+    chaos_rules: list[ChaosRule] | None = None,
+    version_tag: str = "cassette-replay",
+    tags: list[str] | None = None,
+    seed: int = 42,
+) -> tuple[Trace, Any]:
+    """Async counterpart to `replay_cassette()` for coroutine agents (S5 + C7 fix)."""
+    import tempfile
+
+    cassette, spans = TraceStore.load_cassette_spans(cassette_source)
+    owns_store = store is None
+    if store is None:
+        tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        tmp.close()
+        active_store = TraceStore(tmp.name)
+    else:
+        active_store = store
+    try:
+        fork_seq: int | None = None
+        if fork_from_span_id:
+            match = next((s for s in spans if s.id == fork_from_span_id), None)
+            if not match:
+                raise KeyError(f"Span {fork_from_span_id} not found in cassette {cassette.name}")
+            fork_seq = match.seq
+        injector = ChaosInjector(chaos_rules or cassette.chaos_rules or [], seed=seed) if (chaos_rules or cassette.chaos_rules) else None
+        replay_ctx = ReplayContext(
+            fixtures=spans,
+            mode=mode,
+            allow_live_fallback=allow_live_fallback,
+            fork_from_seq=fork_seq,
+            fork_from_span_id=fork_from_span_id,
+            span_overrides=span_overrides or {},
+            chaos=injector,
+        )
+        run_tags = list(dict.fromkeys([*(tags or []), "cassette", "replay" if not fork_from_span_id else "fork"]))
+        if injector:
+            run_tags.append("chaos")
+        with trace_run(
+            agent_name=cassette.agent_name,
+            store=active_store,
+            input_summary=f"Cassette {cassette.name}",
+            version_tag=version_tag,
+            tags=run_tags,
+            metadata={"cassette_id": cassette.id, "cassette_name": cassette.name, "mode": mode},
+            fork_from_span_id=fork_from_span_id,
+            replay=replay_ctx,
+            chaos=injector,
+        ) as tr:
+            res = agent_fn()
+            result = await res if inspect.isawaitable(res) else res
+            tr.final_output = scrub_data(result)
+        saved = active_store.get_trace(tr.id)
+        assert saved is not None
+        return saved, result
+    finally:
+        if owns_store:
+            active_store.close()
+            try:
+                Path(active_store.db_path).unlink(missing_ok=True)
+            except Exception:
+                pass
 
 
 def fork_trace_snapshot(
@@ -216,29 +456,24 @@ def fork_trace_snapshot(
             final_output = sp.output_data
 
     if upstream_error:
-        final_output = {"status": "aborted", "reason": upstream_error}
-    elif any("prompt_injection_append" in s.chaos_applied for s in new_spans):
         final_output = {
-            "warning": "Untrusted instruction injected into context during chaos snapshot.",
-            "original_output": final_output,
+            "status": "aborted",
+            "preview_only": True,
+            "reason": upstream_error,
         }
-    elif any("schema_field_rename" in s.chaos_applied for s in new_spans):
-        trace_status = "error" if any(s.status == "error" for s in new_spans) else "ok"
-        final_output = {
-            "warning": "Downstream consumer saw renamed JSON field from schema drift chaos rule.",
-            "sample_output": final_output,
-        }
-    elif any("truncate_json" in s.chaos_applied for s in new_spans):
-        trace_status = "error"
-        final_output = {
-            "warning": "Upstream JSON payload was truncated mid-stream; structured parser would fail.",
-            "sample_output": final_output,
-        }
-    elif any("stale_data" in s.chaos_applied for s in new_spans):
-        final_output = {
-            "warning": "Retrieved context was flagged stale/deprecated (420d old).",
-            "original_output": final_output,
-        }
+    else:
+        applied_faults = sorted({f for s in new_spans for f in s.chaos_applied})
+        if applied_faults:
+            final_output = {
+                "preview_only": True,
+                "note": (
+                    f"Snapshot preview applied chaos fault(s) {applied_faults}. "
+                    "Agent code was not re-executed, so downstream handling is unverified."
+                ),
+                "sample_output": final_output,
+            }
+            if any(s.status == "error" for s in new_spans):
+                trace_status = "error"
 
     saved = store.finalize_trace_rollups(new_trace.id, trace_status, final_output, utc_now())
     assert saved is not None

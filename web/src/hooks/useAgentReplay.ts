@@ -70,18 +70,23 @@ export function useAgentReplay() {
     setTimeout(() => setToast(null), 4000);
   }, []);
 
-  // Hydrate initial tab + trace ID from URL query string (bookmarkable views!).
+  // Hydrate initial tab + trace ID from URL query string and sync Back/Forward (M8).
   useEffect(() => {
-    if (typeof window === "undefined" || hydratedRef.current) return;
-    hydratedRef.current = true;
-    const params = new URLSearchParams(window.location.search);
-    const t = params.get("tab") as Tab | null;
-    if (t && VALID_TABS.includes(t)) setTabState(t);
-    const tr = params.get("trace");
-    if (tr) {
+    if (typeof window === "undefined") return;
+    const applyFromUrl = () => {
+      const params = new URLSearchParams(window.location.search);
+      const t = params.get("tab") as Tab | null;
+      setTabState(t && VALID_TABS.includes(t) ? t : "overview");
+      const tr = params.get("trace") || "";
       selectedTraceIdRef.current = tr;
-      setSelectedTraceId(tr);
+      if (tr) setSelectedTraceId(tr);
+    };
+    if (!hydratedRef.current) {
+      hydratedRef.current = true;
+      applyFromUrl();
     }
+    window.addEventListener("popstate", applyFromUrl);
+    return () => window.removeEventListener("popstate", applyFromUrl);
   }, []);
 
   const syncUrl = useCallback((nextTab: Tab, nextTrace: string) => {
@@ -90,7 +95,9 @@ export function useAgentReplay() {
     url.searchParams.set("tab", nextTab);
     if (nextTrace) url.searchParams.set("trace", nextTrace);
     else url.searchParams.delete("trace");
-    window.history.replaceState({}, "", url.toString());
+    if (url.toString() !== window.location.href) {
+      window.history.pushState({}, "", url.toString());
+    }
   }, []);
 
   const setTab = useCallback(

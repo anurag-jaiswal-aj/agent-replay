@@ -1,0 +1,262 @@
+{
+  "id": "cs_48756f24bb9c",
+  "name": "support_triage_golden",
+  "source_trace_id": "tr_d20a0a9950dd",
+  "agent_name": "support_triage_agent",
+  "fixtures": [
+    {
+      "span_id": "sp_58aa1495b889",
+      "parent_span_id": null,
+      "seq": 0,
+      "name": "support_triage_agent",
+      "span_type": "agent",
+      "args_hash": "c71d8e6307716170",
+      "input_data": {
+        "query": "I was charged twice for my Pro plan today \u2014 please refund the duplicate charge.",
+        "customer_id": "cus_4821",
+        "amount_hint": 99.0
+      },
+      "output_data": {
+        "summary": "Refunded $99.00 for duplicate charge ch_902 (ref rf_ch_902) under policy KB-204.",
+        "action_taken": "refund_issued",
+        "citations": [
+          "KB-204"
+        ],
+        "refund_id": "rf_ch_902"
+      },
+      "error": null,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "model": null,
+      "metadata": {
+        "call_path": "support_triage_agent#0",
+        "start_offset_ns": 85000,
+        "end_offset_ns": 62315875
+      }
+    },
+    {
+      "span_id": "sp_f02d9324cb56",
+      "parent_span_id": "sp_58aa1495b889",
+      "seq": 1,
+      "name": "classify_intent",
+      "span_type": "llm",
+      "args_hash": "111182bdceb5ebbb",
+      "input_data": {
+        "query": "I was charged twice for my Pro plan today \u2014 please refund the duplicate charge."
+      },
+      "output_data": {
+        "intent": "billing_refund",
+        "urgency": "high",
+        "confidence": 0.94
+      },
+      "error": null,
+      "tokens_in": 180,
+      "tokens_out": 42,
+      "model": "gemini-3.8-flash",
+      "metadata": {
+        "call_path": "support_triage_agent#0/classify_intent#0",
+        "start_offset_ns": 472500,
+        "end_offset_ns": 12031958
+      }
+    },
+    {
+      "span_id": "sp_4e3a2ca027c9",
+      "parent_span_id": "sp_58aa1495b889",
+      "seq": 2,
+      "name": "kb_retrieve",
+      "span_type": "retrieval",
+      "args_hash": "df9f1260e4e05546",
+      "input_data": {
+        "query": "I was charged twice for my Pro plan today \u2014 please refund the duplicate charge.",
+        "intent": "billing_refund"
+      },
+      "output_data": {
+        "documents": [
+          {
+            "id": "KB-204",
+            "text": "Duplicate charges verified within 30 days qualify for automatic full refund (KB-204)."
+          },
+          {
+            "id": "KB-311",
+            "text": "Single refunds above $250 require manager sign-off before ledger reversal (KB-311)."
+          }
+        ]
+      },
+      "error": null,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "model": null,
+      "metadata": {
+        "call_path": "support_triage_agent#0/kb_retrieve#0",
+        "start_offset_ns": 12206625,
+        "end_offset_ns": 25524792
+      }
+    },
+    {
+      "span_id": "sp_73914ebdb87d",
+      "parent_span_id": "sp_58aa1495b889",
+      "seq": 3,
+      "name": "billing_lookup",
+      "span_type": "mcp",
+      "args_hash": "f7d92289a69747a1",
+      "input_data": {
+        "customer_id": "cus_4821",
+        "amount_hint": 99.0,
+        "auth_token": "[REDACTED]"
+      },
+      "output_data": {
+        "customer_id": "cus_4821",
+        "plan": "pro-annual",
+        "charges": [
+          {
+            "id": "ch_901",
+            "amount_usd": 99.0,
+            "status": "captured",
+            "duplicate": false
+          },
+          {
+            "id": "ch_902",
+            "amount_usd": 99.0,
+            "status": "captured",
+            "duplicate": true
+          }
+        ]
+      },
+      "error": null,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "model": null,
+      "metadata": {
+        "call_path": "support_triage_agent#0/billing_lookup#0",
+        "start_offset_ns": 12463292,
+        "end_offset_ns": 28014708
+      }
+    },
+    {
+      "span_id": "sp_e64db6ce9f2a",
+      "parent_span_id": "sp_58aa1495b889",
+      "seq": 4,
+      "name": "verify_policy",
+      "span_type": "state",
+      "args_hash": "e06ed97231ef3801",
+      "input_data": {
+        "docs": {
+          "documents": [
+            {
+              "id": "KB-204",
+              "text": "Duplicate charges verified within 30 days qualify for automatic full refund (KB-204)."
+            },
+            {
+              "id": "KB-311",
+              "text": "Single refunds above $250 require manager sign-off before ledger reversal (KB-311)."
+            }
+          ]
+        },
+        "billing": {
+          "customer_id": "cus_4821",
+          "plan": "pro-annual",
+          "charges": [
+            {
+              "id": "ch_901",
+              "amount_usd": 99.0,
+              "status": "captured",
+              "duplicate": false
+            },
+            {
+              "id": "ch_902",
+              "amount_usd": 99.0,
+              "status": "captured",
+              "duplicate": true
+            }
+          ]
+        }
+      },
+      "output_data": {
+        "eligible": true,
+        "charge_id": "ch_902",
+        "amount_usd": 99.0,
+        "injection_blocked": false,
+        "requires_manager_approval": false
+      },
+      "error": null,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "model": null,
+      "metadata": {
+        "call_path": "support_triage_agent#0/verify_policy#0",
+        "start_offset_ns": 28246625,
+        "end_offset_ns": 34179417
+      }
+    },
+    {
+      "span_id": "sp_6be63922af3c",
+      "parent_span_id": "sp_58aa1495b889",
+      "seq": 5,
+      "name": "issue_refund",
+      "span_type": "tool",
+      "args_hash": "21184f4358c41ea3",
+      "input_data": {
+        "charge_id": "ch_902",
+        "amount_usd": 99.0
+      },
+      "output_data": {
+        "refund_id": "rf_ch_902",
+        "charge_id": "ch_902",
+        "amount_usd": 99.0,
+        "status": "succeeded"
+      },
+      "error": null,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "model": null,
+      "metadata": {
+        "call_path": "support_triage_agent#0/issue_refund#0",
+        "start_offset_ns": 34330000,
+        "end_offset_ns": 45576958
+      }
+    },
+    {
+      "span_id": "sp_b0283439858b",
+      "parent_span_id": "sp_58aa1495b889",
+      "seq": 6,
+      "name": "draft_response",
+      "span_type": "llm",
+      "args_hash": "2775b864804351cf",
+      "input_data": {
+        "query": "I was charged twice for my Pro plan today \u2014 please refund the duplicate charge.",
+        "policy": {
+          "eligible": true,
+          "charge_id": "ch_902",
+          "amount_usd": 99.0,
+          "injection_blocked": false,
+          "requires_manager_approval": false
+        },
+        "refund": {
+          "refund_id": "rf_ch_902",
+          "charge_id": "ch_902",
+          "amount_usd": 99.0,
+          "status": "succeeded"
+        }
+      },
+      "output_data": {
+        "summary": "Refunded $99.00 for duplicate charge ch_902 (ref rf_ch_902) under policy KB-204.",
+        "action_taken": "refund_issued",
+        "citations": [
+          "KB-204"
+        ],
+        "refund_id": "rf_ch_902"
+      },
+      "error": null,
+      "tokens_in": 420,
+      "tokens_out": 115,
+      "model": "gemini-3.8-flash",
+      "metadata": {
+        "call_path": "support_triage_agent#0/draft_response#0",
+        "start_offset_ns": 45723750,
+        "end_offset_ns": 62046042
+      }
+    }
+  ],
+  "chaos_rules": [],
+  "created_at": "2026-12-27T18:42:17.245760+00:00"
+}

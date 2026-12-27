@@ -1,8 +1,14 @@
 from ._version import __version__
-from .exceptions import RecordedException, ReplayMissError, UnreplayableValueError
+from .exceptions import (
+    RecordedException,
+    ReplayMissError,
+    ReplayVerificationError,
+    UnreplayableValueError,
+)
 from .integrations import instrument_httpx_client, wrap_gemini, wrap_openai
 from .models import (
     AssertionResult,
+    Cassette,
     ChaosRule,
     EvalCase,
     EvalCaseResult,
@@ -16,12 +22,14 @@ from .models import (
 )
 from .otlp import export_otlp_json, ingest_otlp_json
 from .proxy import MCPProxySession
+from .replay import areplay_cassette, areplay_trace, replay_cassette, replay_trace
 from .store import TraceStore
-from .tracer import ReplayContext, span, trace, trace_run
+from .tracer import ReplayContext, span, submit_traced, trace, trace_run
 
 __all__ = [
     "__version__",
     "AssertionResult",
+    "Cassette",
     "ChaosRule",
     "EvalCase",
     "EvalCaseResult",
@@ -32,16 +40,22 @@ __all__ = [
     "RecordedException",
     "ReplayContext",
     "ReplayMissError",
+    "ReplayVerificationError",
     "Span",
     "SpanType",
     "Trace",
     "TraceDiff",
     "TraceStore",
     "UnreplayableValueError",
+    "areplay_cassette",
+    "areplay_trace",
     "export_otlp_json",
     "ingest_otlp_json",
     "instrument_httpx_client",
+    "replay_cassette",
+    "replay_trace",
     "span",
+    "submit_traced",
     "trace",
     "trace_run",
     "wrap_gemini",

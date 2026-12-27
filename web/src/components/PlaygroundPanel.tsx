@@ -257,12 +257,12 @@ export function PlaygroundPanel({
                   )}
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <a
-                    href={api.reportUrl(lastRun.trace.id)}
+                  <button
+                    onClick={() => api.downloadReport(lastRun.trace.id).catch(() => {})}
                     className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-muted hover:bg-subtle hover:text-ink"
                   >
                     <FileCode2 className="h-3 w-3" /> HTML
-                  </a>
+                  </button>
                   <button
                     onClick={() => onOpenDag(lastRun.trace.id)}
                     className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2.5 py-1 text-[11px] font-medium text-ink hover:bg-subtle"

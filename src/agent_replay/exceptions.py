@@ -6,8 +6,17 @@ class ReplayMissError(RuntimeError):
     """Raised in strict replay when a recorded span does not match the current call."""
 
 
+class ReplayVerificationError(ReplayMissError):
+    """Raised at trace_run exit when misses were swallowed or recorded calls were skipped."""
+
+    def __init__(self, message: str, *, misses: list[str] | None = None, unused_spans: list[str] | None = None) -> None:
+        self.misses = list(misses or [])
+        self.unused_spans = list(unused_spans or [])
+        super().__init__(message)
+
+
 class UnreplayableValueError(TypeError):
-    """Raised when attempting to replay a value whose Python type could not be preserved."""
+    """Raised when attempting to replay a value whose Python type or secret could not be preserved."""
 
 
 class RecordedException(RuntimeError):

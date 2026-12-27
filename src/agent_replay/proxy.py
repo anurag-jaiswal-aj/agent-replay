@@ -1,14 +1,16 @@
 """Transparent MCP stdio proxy & HTTP reverse proxy for zero-code-change agent recording.
 
 MCP stdio proxy intercepts JSON-RPC 2.0 `tools/call`, `resources/read`, and `prompts/get`
-between any MCP client (Cursor, Claude Desktop, Antigravity, LangGraph, custom scripts)
-and any stdio MCP server — recording scrubbed spans, serving frozen cassettes, or
+between any MCP client and any stdio MCP server — recording scrubbed spans, serving strict
+cassettes (returning JSON-RPC error `-32001` on miss without forwarding upstream), or
 injecting chaos faults directly on the wire.
 """
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
+import os
 import shlex
 import sys
 import time
@@ -17,14 +19,25 @@ from typing import Any
 
 import httpx
 import yaml
+from fastapi import FastAPI, Request, Response
+from fastapi.responses import JSONResponse
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .chaos import ChaosInjector
+from .exceptions import ReplayMissError
 from .models import ChaosRule, ReplayMode, Span, Trace, utc_now
 from .scrubber import canonical_hash, scrub_data
 from .store import TraceStore
 from .tracer import ReplayContext
 
 INTERCEPTED_MCP_METHODS = {"tools/call", "resources/read", "prompts/get"}
+
+
+def _allowed_hosts() -> list[str]:
+    raw = os.environ.get("AGENT_REPLAY_ALLOWED_HOSTS", "")
+    if raw.strip():
+        return [h.strip() for h in raw.split(",") if h.strip() and h.strip() != "*"]
+    return ["127.0.0.1", "localhost", "[::1]", "testserver"]
 
 
 def load_chaos_yaml(path: str | Path | None) -> list[ChaosRule]:
@@ -56,7 +69,8 @@ class MCPProxySession:
         *,
         server_name: str = "mcp_server",
         replay_trace_id: str | None = None,
-        replay_mode: ReplayMode = "hybrid",
+        replay_mode: ReplayMode = "strict_hash",
+        allow_live_fallback: bool = False,
         chaos_rules: list[ChaosRule] | None = None,
         version_tag: str = "mcp-proxy",
         seed: int = 42,
@@ -64,6 +78,7 @@ class MCPProxySession:
         self.store = store
         self.server_name = server_name
         self.replay_mode = replay_mode
+        self.allow_live_fallback = allow_live_fallback
         self.seq = 0
         self.pending: dict[Any, tuple[Span, float, str]] = {}
         self.chaos = ChaosInjector(chaos_rules or [], seed=seed) if chaos_rules else None
@@ -79,24 +94,50 @@ class MCPProxySession:
         if chaos_rules:
             tags.append("chaos")
 
-        self.replay = ReplayContext(fixtures=fixtures, mode=replay_mode, chaos=self.chaos) if fixtures else None
+        self.replay = (
+            ReplayContext(
+                fixtures=fixtures,
+                mode=replay_mode,
+                allow_live_fallback=allow_live_fallback,
+                chaos=self.chaos,
+            )
+            if fixtures
+            else None
+        )
         self.trace = Trace(
             agent_name=server_name,
             version_tag=version_tag,
             parent_trace_id=replay_trace_id,
             input_summary=f"MCP stdio proxy session ({server_name})",
             tags=tags,
-            metadata={"transport": "stdio", "replay_from": replay_trace_id},
+            metadata={"transport": "stdio", "replay_from": replay_trace_id, "replay_mode": replay_mode},
         )
         self.store.save_trace(self.trace)
 
-    def handle_client_message(self, msg: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-        """Process one JSON-RPC message from client.
+    def handle_client_message(
+        self, msg: Any
+    ) -> tuple[Any | None, Any | None]:
+        """Process one JSON-RPC message or batch array from client (C14 + M3 fixes).
 
         Returns `(forward_to_server, immediate_reply_to_client)`.
-        When a cassette hit or hard chaos fault triggers, `forward_to_server` is None and
-        `immediate_reply_to_client` is sent straight back without calling the real server.
+        When a cassette hit, strict replay miss, or hard chaos fault triggers,
+        `forward_to_server` is None and `immediate_reply_to_client` is sent straight back
+        without calling the real server.
         """
+        if isinstance(msg, list):
+            fwd_batch: list[Any] = []
+            reply_batch: list[Any] = []
+            for item in msg:
+                fwd_item, rep_item = self.handle_client_message(item)
+                if fwd_item is not None:
+                    fwd_batch.append(fwd_item)
+                if rep_item is not None:
+                    reply_batch.append(rep_item)
+            return (fwd_batch or None), (reply_batch or None)
+
+        if not isinstance(msg, dict):
+            return msg, None
+
         method = msg.get("method")
         msg_id = msg.get("id")
         if method not in INTERCEPTED_MCP_METHODS or msg_id is None:
@@ -104,8 +145,9 @@ class MCPProxySession:
 
         params = msg.get("params") or {}
         name = _extract_mcp_span_name(str(method), params)
+        # Hash raw params BEFORE scrubbing so differing secrets never collide.
+        args_hash = canonical_hash(name, params)
         clean_input = scrub_data(params)
-        args_hash = canonical_hash(name, clean_input)
         seq = self.seq
         self.seq += 1
 
@@ -120,51 +162,63 @@ class MCPProxySession:
         )
         t0 = time.perf_counter()
 
-        # Check cassette replay first.
-        replayed = self.replay.match(seq, name, args_hash, "mcp") if self.replay else None
-        if replayed is not None:
-            output = replayed.output_data
-            err_text = replayed.error
-            chaos_applied: list[str] = []
-            extra_ms = 0.0
-            if self.chaos and err_text is None:
-                c_out = self.chaos.apply(name, "mcp", output)
-                chaos_applied = c_out.faults_applied
-                extra_ms = c_out.extra_latency_ms
-                if c_out.raise_error:
-                    err_text = c_out.raise_error
-                    output = None
-                elif c_out.has_override:
-                    output = c_out.override_output
-
-            sp.replayed_from_span_id = replayed.id
-            sp.chaos_applied = chaos_applied
-            sp.output_data = scrub_data(output) if output is not None else None
-            sp.error = err_text
-            sp.status = "error" if err_text else "ok"
-            sp.latency_ms = round(extra_ms + (time.perf_counter() - t0) * 1000.0, 2)
-            sp.ended_at = utc_now()
-            self.store.save_span(sp)
-
-            if err_text:
+        # Check cassette replay first — strict miss returns JSON-RPC error -32001 (never forwards!).
+        if self.replay is not None:
+            try:
+                match_status, replayed = self.replay.resolve(seq, name, args_hash, "mcp")
+            except ReplayMissError as exc:
+                sp.error = str(exc)
+                sp.status = "error"
+                sp.latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                sp.ended_at = utc_now()
+                self.store.save_span(sp)
                 return None, {
                     "jsonrpc": "2.0",
                     "id": msg_id,
-                    "error": {"code": -32000, "message": err_text},
+                    "error": {"code": -32001, "message": str(exc)},
                 }
-            return None, {"jsonrpc": "2.0", "id": msg_id, "result": output}
 
-        # No replay hit: check hard chaos fault BEFORE forwarding to upstream server.
+            if match_status == "replay" and replayed is not None:
+                output = replayed.output_data
+                err_text = replayed.error
+                chaos_applied: list[str] = []
+                extra_ms = 0.0
+                if self.chaos and err_text is None:
+                    c_out = self.chaos.apply(name, "mcp", output)
+                    chaos_applied = c_out.faults_applied
+                    extra_ms = c_out.extra_latency_ms
+                    if c_out.raise_error:
+                        err_text = c_out.raise_error
+                        output = None
+                    elif c_out.has_override:
+                        output = c_out.override_output
+
+                sp.replayed_from_span_id = replayed.id
+                sp.chaos_applied = chaos_applied
+                sp.output_data = scrub_data(output) if output is not None else None
+                sp.error = err_text
+                sp.status = "error" if err_text else "ok"
+                sp.latency_ms = round(extra_ms + (time.perf_counter() - t0) * 1000.0, 2)
+                sp.ended_at = utc_now()
+                self.store.save_span(sp)
+
+                if err_text:
+                    return None, {
+                        "jsonrpc": "2.0",
+                        "id": msg_id,
+                        "error": {"code": -32000, "message": err_text},
+                    }
+                return None, {"jsonrpc": "2.0", "id": msg_id, "result": output}
+            if match_status == "fallback":
+                sp.metadata["replay_fallback"] = True
+
+        # No replay hit (recording or explicit opt-in fallback): check hard chaos BEFORE forwarding.
         if self.chaos:
-            # Peek only for hard failures (http_500/timeout) by matching once.
             matched = self.chaos.next_match(name, "mcp")
             for rule in matched:
                 if rule.fault in ("http_500", "timeout"):
                     ms = float(rule.params.get("timeout_ms", 1200)) if rule.fault == "timeout" else 0.0
-                    err_msg = rule.params.get(
-                        "message",
-                        f"Chaos {rule.fault} on MCP tool {name}",
-                    )
+                    err_msg = rule.params.get("message", f"Chaos {rule.fault} on MCP tool {name}")
                     sp.chaos_applied = [rule.fault]
                     sp.error = err_msg
                     sp.status = "error"
@@ -176,8 +230,6 @@ class MCPProxySession:
                         "id": msg_id,
                         "error": {"code": -32000, "message": err_msg},
                     }
-            # Store matched post-response mutation rules with occurrence cleared
-            # because occurrence matching already happened on the request side.
             if matched:
                 sp.metadata["_pending_chaos"] = [
                     r.model_copy(update={"occurrence": None, "probability": 1.0}).model_dump()
@@ -188,8 +240,13 @@ class MCPProxySession:
         self.pending[msg_id] = (sp, t0, method)
         return msg, None
 
-    def handle_server_message(self, msg: dict[str, Any]) -> dict[str, Any]:
-        """Process one JSON-RPC response from upstream MCP server."""
+    def handle_server_message(self, msg: Any) -> Any:
+        """Process one JSON-RPC response or batch array from upstream MCP server."""
+        if isinstance(msg, list):
+            return [self.handle_server_message(item) for item in msg]
+        if not isinstance(msg, dict):
+            return msg
+
         msg_id = msg.get("id")
         if msg_id not in self.pending:
             return msg
@@ -256,7 +313,8 @@ async def run_mcp_stdio_proxy(
     server_name: str = "mcp_server",
     replay_trace_id: str | None = None,
     chaos_rules: list[ChaosRule] | None = None,
-    replay_mode: ReplayMode = "hybrid",
+    replay_mode: ReplayMode = "strict_hash",
+    allow_live_fallback: bool = False,
 ) -> Trace:
     """Spawn an MCP stdio server and transparently proxy JSON-RPC lines via stdin/stdout."""
     argv = shlex.split(command)
@@ -265,6 +323,7 @@ async def run_mcp_stdio_proxy(
         server_name=server_name,
         replay_trace_id=replay_trace_id,
         replay_mode=replay_mode,
+        allow_live_fallback=allow_live_fallback,
         chaos_rules=chaos_rules,
     )
     proc = await asyncio.create_subprocess_exec(
@@ -277,7 +336,7 @@ async def run_mcp_stdio_proxy(
 
     stdout_lock = asyncio.Lock()
 
-    async def write_client(payload: dict[str, Any]) -> None:
+    async def write_client(payload: Any) -> None:
         async with stdout_lock:
             sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
             sys.stdout.flush()
@@ -301,7 +360,7 @@ async def run_mcp_stdio_proxy(
             fwd, immediate = session.handle_client_message(msg)
             if immediate is not None:
                 await write_client(immediate)
-            elif fwd is not None:
+            if fwd is not None:
                 proc.stdin.write((json.dumps(fwd, ensure_ascii=False) + "\n").encode("utf-8"))
                 await proc.stdin.drain()
         if proc.stdin and not proc.stdin.is_closing():
@@ -341,11 +400,27 @@ def create_http_proxy_app(
     *,
     agent_name: str = "http_proxy_agent",
     chaos_rules: list[ChaosRule] | None = None,
-) -> Any:
-    """Create a FastAPI reverse proxy that logs HTTP LLM/tool traffic as scrubbed spans."""
-    from fastapi import FastAPI, Request, Response
-
+) -> FastAPI:
+    """Create a FastAPI reverse proxy that logs HTTP LLM/tool traffic as scrubbed spans (C13 + S8 fixes)."""
     proxy_app = FastAPI(title="AgentReplay HTTP Proxy")
+    max_body = int(os.environ.get("AGENT_REPLAY_MAX_BODY_BYTES", str(5 * 1024 * 1024)))
+    if not os.environ.get("AGENT_REPLAY_API_TOKEN"):
+        proxy_app.add_middleware(TrustedHostMiddleware, allowed_hosts=_allowed_hosts())
+
+    @proxy_app.middleware("http")
+    async def proxy_auth_and_size(request: Request, call_next: Any) -> Response:
+        cl = request.headers.get("content-length")
+        if cl and cl.isdigit() and int(cl) > max_body:
+            return JSONResponse(status_code=413, content={"detail": f"Request body exceeds {max_body} bytes"})
+        expected = os.environ.get("AGENT_REPLAY_API_TOKEN", "")
+        if expected:
+            auth = request.headers.get("authorization", "")
+            bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+            provided = bearer or request.headers.get("x-api-key", "").strip()
+            if not provided or not hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
+                return JSONResponse(status_code=401, content={"detail": "Missing or invalid API token"})
+        return await call_next(request)
+
     injector = ChaosInjector(chaos_rules or []) if chaos_rules else None
     trace = Trace(
         agent_name=agent_name,
@@ -359,6 +434,8 @@ def create_http_proxy_app(
     @proxy_app.api_route("/{full_path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
     async def forward(full_path: str, request: Request) -> Response:
         body_bytes = await request.body()
+        if len(body_bytes) > max_body:
+            return JSONResponse(status_code=413, content={"detail": f"Request body exceeds {max_body} bytes"})
         try:
             req_json = json.loads(body_bytes.decode("utf-8")) if body_bytes else None
         except Exception:
@@ -369,21 +446,21 @@ def create_http_proxy_app(
         span_name = f"{request.method} /{full_path}"
         is_llm = any(tok in full_path.lower() for tok in ("interactions", "generatecontent", "chat/completions", "messages"))
         span_type = "llm" if is_llm else "tool"
-        clean_headers = scrub_data(dict(request.headers))
-        clean_input = scrub_data({"headers": clean_headers, "body": req_json})
+        raw_input = {"headers": dict(request.headers), "body": req_json, "query": request.url.query}
+        args_hash = canonical_hash(span_name, raw_input)
+        clean_input = scrub_data(raw_input)
 
         sp = Span(
             trace_id=trace.id,
             seq=seq,
             span_type=span_type,  # type: ignore[arg-type]
             name=span_name,
-            args_hash=canonical_hash(span_name, clean_input),
+            args_hash=args_hash,
             input_data=clean_input,
             model=req_json.get("model") if isinstance(req_json, dict) else None,
         )
         t0 = time.perf_counter()
 
-        # Pass through safe headers only.
         fwd_headers = {
             k: v for k, v in request.headers.items() if k.lower() not in ("host", "content-length")
         }
@@ -425,7 +502,6 @@ def create_http_proxy_app(
                 resp_json = c_out.override_output
                 resp_content = json.dumps(resp_json).encode("utf-8")
 
-        # Auto-extract token usage from common Gemini / OpenAI response shapes.
         if isinstance(resp_json, dict):
             usage = resp_json.get("usageMetadata") or resp_json.get("usage") or {}
             if isinstance(usage, dict):

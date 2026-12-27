@@ -53,19 +53,56 @@ def _infer_span_type(name: str, attrs: dict[str, Any]) -> SpanType:
     return "tool"
 
 
+def _parse_int(raw: Any, field_name: str) -> int:
+    if raw is None or raw == "":
+        return 0
+    if isinstance(raw, bool):
+        raise ValueError(f"Expected integer for '{field_name}', got bool")
+    try:
+        return int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid integer for '{field_name}': {raw!r}") from exc
+
+
 def ingest_otlp_json(store: TraceStore, payload: dict[str, Any]) -> list[TraceDetail]:
-    """Parse an OTLP/JSON `ExportTraceServiceRequest` and persist scrubbed AgentReplay traces."""
+    """Validate and atomically persist an OTLP/JSON `ExportTraceServiceRequest` (S7 fix)."""
+    if not isinstance(payload, dict):
+        raise ValueError("OTLP payload must be a JSON object")
+
+    res_spans_raw = payload.get("resourceSpans")
+    if res_spans_raw is None:
+        return []
+    if not isinstance(res_spans_raw, list):
+        raise ValueError("'resourceSpans' must be a list")
+
     grouped: dict[str, tuple[str, list[dict[str, Any]]]] = {}
 
-    for res_span in payload.get("resourceSpans") or []:
-        res_attrs = _attrs_to_dict((res_span.get("resource") or {}).get("attributes"))
+    for res_span in res_spans_raw:
+        if not isinstance(res_span, dict):
+            raise ValueError("Each entry in 'resourceSpans' must be an object")
+        resource = res_span.get("resource")
+        if resource is not None and not isinstance(resource, dict):
+            raise ValueError("'resource' must be an object")
+        res_attrs = _attrs_to_dict((resource or {}).get("attributes"))
         service_name = str(res_attrs.get("service.name") or "otlp_agent")
-        for scope_span in res_span.get("scopeSpans") or []:
-            for sp in scope_span.get("spans") or []:
+
+        scope_spans = res_span.get("scopeSpans") or []
+        if not isinstance(scope_spans, list):
+            raise ValueError("'scopeSpans' must be a list")
+        for scope_span in scope_spans:
+            if not isinstance(scope_span, dict):
+                raise ValueError("Each entry in 'scopeSpans' must be an object")
+            raw_list = scope_span.get("spans") or []
+            if not isinstance(raw_list, list):
+                raise ValueError("'spans' must be a list")
+            for sp in raw_list:
+                if not isinstance(sp, dict):
+                    raise ValueError("Each span entry must be an object")
                 tid = str(sp.get("traceId") or "default")
                 grouped.setdefault(tid, (service_name, []))[1].append(sp)
 
-    created: list[TraceDetail] = []
+    # Validate & build ALL Trace/Span objects in memory BEFORE writing to SQLite.
+    prepared: list[tuple[Trace, list[Span]]] = []
     for otlp_tid, (service_name, raw_spans) in grouped.items():
         tr = Trace(
             agent_name=service_name,
@@ -74,26 +111,28 @@ def ingest_otlp_json(store: TraceStore, payload: dict[str, Any]) -> list[TraceDe
             tags=["otlp", "ingested"],
             metadata={"otlp_trace_id": otlp_tid},
         )
-        store.save_trace(tr)
 
         id_map: dict[str, str] = {}
-        # Pre-allocate trace-scoped IDs so parent references resolve regardless of order
-        # and distinct traces sharing an OTel spanId never collide in SQLite.
         for idx, rs in enumerate(raw_spans):
             otel_sid = str(rs.get("spanId") or f"span_{idx}")
             scoped = hashlib.sha256(f"{tr.id}:{otel_sid}".encode("utf-8")).hexdigest()[:12]
             id_map[otel_sid] = f"sp_{scoped}"
 
-        raw_spans_sorted = sorted(raw_spans, key=lambda r: int(r.get("startTimeUnixNano") or 0))
+        raw_spans_sorted = sorted(raw_spans, key=lambda r: _parse_int(r.get("startTimeUnixNano"), "startTimeUnixNano"))
         has_err = False
         new_spans: list[Span] = []
         for idx, rs in enumerate(raw_spans_sorted):
-            attrs = _attrs_to_dict(rs.get("attributes"))
+            attrs_list = rs.get("attributes")
+            if attrs_list is not None and not isinstance(attrs_list, list):
+                raise ValueError("Span 'attributes' must be a list")
+            attrs = _attrs_to_dict(attrs_list)
             name = str(rs.get("name") or "span")
-            st_ns = int(rs.get("startTimeUnixNano") or 0)
-            en_ns = int(rs.get("endTimeUnixNano") or st_ns)
+            st_ns = _parse_int(rs.get("startTimeUnixNano"), "startTimeUnixNano")
+            en_ns = _parse_int(rs.get("endTimeUnixNano") if rs.get("endTimeUnixNano") is not None else st_ns, "endTimeUnixNano")
             latency_ms = round(max(0, en_ns - st_ns) / 1_000_000.0, 2)
             status_obj = rs.get("status") or {}
+            if not isinstance(status_obj, dict):
+                raise ValueError("Span 'status' must be an object")
             is_err = status_obj.get("code") in (2, "STATUS_CODE_ERROR", "ERROR")
             if is_err:
                 has_err = True
@@ -109,31 +148,26 @@ def ingest_otlp_json(store: TraceStore, payload: dict[str, Any]) -> list[TraceDe
                 seq=idx,
                 span_type=_infer_span_type(name, attrs),
                 name=name,
-                args_hash=canonical_hash(name, clean_attrs),
+                args_hash=canonical_hash(name, attrs),
                 input_data=clean_attrs,
                 output_data=scrub_data({"events": rs.get("events")}) if rs.get("events") else None,
                 error=str(status_obj.get("message") or "OTLP error") if is_err else None,
                 status="error" if is_err else "ok",
                 latency_ms=latency_ms,
-                tokens_in=int(attrs.get("gen_ai.usage.input_tokens") or 0),
-                tokens_out=int(attrs.get("gen_ai.usage.output_tokens") or 0),
+                tokens_in=_parse_int(attrs.get("gen_ai.usage.input_tokens"), "gen_ai.usage.input_tokens"),
+                tokens_out=_parse_int(attrs.get("gen_ai.usage.output_tokens"), "gen_ai.usage.output_tokens"),
                 model=str(attrs["gen_ai.request.model"]) if "gen_ai.request.model" in attrs else None,
                 metadata={"otlp_span_id": otel_sid},
                 ended_at=utc_now(),
             )
-            store.save_span(sp)
             new_spans.append(sp)
 
-        saved = store.finalize_trace_rollups(
-            tr.id,
-            "error" if has_err else "ok",
-            {"otlp_spans_ingested": len(new_spans)},
-            utc_now(),
-        )
-        assert saved is not None
-        created.append(TraceDetail(trace=saved, spans=new_spans))
+        tr.status = "error" if has_err else "ok"
+        tr.final_output = {"otlp_spans_ingested": len(new_spans)}
+        tr.ended_at = utc_now()
+        prepared.append((tr, new_spans))
 
-    return created
+    return [store.save_trace_atomic(tr, spans) for tr, spans in prepared]
 
 
 def export_otlp_json(detail: TraceDetail) -> dict[str, Any]:

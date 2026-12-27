@@ -488,8 +488,16 @@ export function OverviewPanel({
                   return (
                     <tr
                       key={tr.id}
+                      role="link"
+                      tabIndex={0}
                       onClick={() => onSelectTrace(tr.id)}
-                      className="cursor-pointer transition hover:bg-subtle/70"
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          onSelectTrace(tr.id);
+                        }
+                      }}
+                      className="cursor-pointer transition hover:bg-subtle/70 focus-visible:bg-subtle/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
                     >
                       <td className="px-4 py-2.5">
                         <span

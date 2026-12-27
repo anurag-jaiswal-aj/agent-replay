@@ -16,12 +16,32 @@ import type {
 } from "./types";
 
 const BASE = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
-const API_TOKEN = process.env.NEXT_PUBLIC_API_TOKEN || "";
+const SESSION_TOKEN_KEY = "ar-api-token";
+
+export function getSessionApiToken(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return window.sessionStorage.getItem(SESSION_TOKEN_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setSessionApiToken(token: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (token.trim()) window.sessionStorage.setItem(SESSION_TOKEN_KEY, token.trim());
+    else window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
+  } catch {
+    // Ignore storage errors in restricted browsing contexts.
+  }
+}
 
 function authHeaders(extra?: HeadersInit): HeadersInit {
+  const token = getSessionApiToken();
   return {
     "Content-Type": "application/json",
-    ...(API_TOKEN ? { Authorization: `Bearer ${API_TOKEN}` } : {}),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(extra || {}),
   };
 }
@@ -106,6 +126,23 @@ export const api = {
   diagnoseTrace: (traceId: string) =>
     request<DiagnosisResult>(`/api/traces/${traceId}/diagnose`, { method: "POST" }),
   reportUrl: (traceId: string) => `${BASE}/api/traces/${traceId}/report`,
+  async downloadReport(traceId: string): Promise<void> {
+    const res = await fetch(`${BASE}/api/traces/${traceId}/report`, {
+      headers: authHeaders(),
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(`API ${res.status}: ${text}`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${traceId}.report.html`;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
   async playgroundStream(
     body: {
       question: string;

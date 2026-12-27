@@ -16,6 +16,7 @@ from .models import (
     Trace,
     TraceDetail,
 )
+from .scrubber import scrub_data, scrub_text
 
 DEFAULT_DB_PATH = ".agentreplay/traces.db"
 
@@ -143,6 +144,13 @@ class TraceStore:
     # ---- Traces ----
 
     def save_trace(self, trace: Trace) -> Trace:
+        # Single DB-write scrubbing boundary (C11 fix).
+        clean_summary = scrub_text(trace.input_summary) if trace.input_summary else ""
+        clean_final = scrub_data(trace.final_output) if trace.final_output is not None else None
+        clean_meta = scrub_data(trace.metadata) if trace.metadata else {}
+        trace.input_summary = clean_summary
+        trace.final_output = clean_final
+        trace.metadata = clean_meta
         with self._lock, self._conn:
             self._conn.execute(
                 """
@@ -171,10 +179,10 @@ class TraceStore:
                     trace.parent_trace_id,
                     trace.fork_from_span_id,
                     trace.status,
-                    trace.input_summary,
-                    self._dumps(trace.final_output) if trace.final_output is not None else None,
+                    clean_summary,
+                    self._dumps(clean_final) if clean_final is not None else None,
                     self._dumps(trace.tags),
-                    self._dumps(trace.metadata),
+                    self._dumps(clean_meta),
                     trace.total_latency_ms,
                     trace.total_tokens_in,
                     trace.total_tokens_out,
@@ -254,6 +262,15 @@ class TraceStore:
     # ---- Spans ----
 
     def save_span(self, span: Span) -> Span:
+        # Single DB-write scrubbing boundary covering input, output, error, and metadata (C11 fix).
+        clean_in = scrub_data(span.input_data) if span.input_data is not None else None
+        clean_out = scrub_data(span.output_data) if span.output_data is not None else None
+        clean_err = scrub_text(span.error) if span.error is not None else None
+        clean_meta = scrub_data(span.metadata) if span.metadata else {}
+        span.input_data = clean_in
+        span.output_data = clean_out
+        span.error = clean_err
+        span.metadata = clean_meta
         with self._lock, self._conn:
             self._conn.execute(
                 """
@@ -284,9 +301,9 @@ class TraceStore:
                     span.span_type,
                     span.name,
                     span.args_hash,
-                    self._dumps(span.input_data) if span.input_data is not None else None,
-                    self._dumps(span.output_data) if span.output_data is not None else None,
-                    span.error,
+                    self._dumps(clean_in) if clean_in is not None else None,
+                    self._dumps(clean_out) if clean_out is not None else None,
+                    clean_err,
                     span.status,
                     span.latency_ms,
                     span.tokens_in,
@@ -294,12 +311,93 @@ class TraceStore:
                     span.model,
                     span.replayed_from_span_id,
                     self._dumps(span.chaos_applied),
-                    self._dumps(span.metadata),
+                    self._dumps(clean_meta),
                     span.started_at,
                     span.ended_at,
                 ),
             )
         return span
+
+    def save_trace_atomic(self, trace: Trace, spans: list[Span]) -> TraceDetail:
+        """Persist a trace and all its spans inside a single SQLite transaction (S7 fix)."""
+        trace.input_summary = scrub_text(trace.input_summary) if trace.input_summary else ""
+        trace.final_output = scrub_data(trace.final_output) if trace.final_output is not None else None
+        trace.metadata = scrub_data(trace.metadata) if trace.metadata else {}
+        trace.span_count = len(spans)
+        trace.total_tokens_in = sum(s.tokens_in for s in spans)
+        trace.total_tokens_out = sum(s.tokens_out for s in spans)
+        roots = [s for s in spans if s.parent_span_id is None]
+        trace.total_latency_ms = round(sum(s.latency_ms for s in roots) if roots else sum(s.latency_ms for s in spans), 2)
+
+        for sp in spans:
+            sp.input_data = scrub_data(sp.input_data) if sp.input_data is not None else None
+            sp.output_data = scrub_data(sp.output_data) if sp.output_data is not None else None
+            sp.error = scrub_text(sp.error) if sp.error is not None else None
+            sp.metadata = scrub_data(sp.metadata) if sp.metadata else {}
+
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO traces (
+                    id, agent_name, version_tag, parent_trace_id, fork_from_span_id,
+                    status, input_summary, final_output_json, tags_json, metadata_json,
+                    total_latency_ms, total_tokens_in, total_tokens_out, span_count,
+                    created_at, ended_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    trace.id,
+                    trace.agent_name,
+                    trace.version_tag,
+                    trace.parent_trace_id,
+                    trace.fork_from_span_id,
+                    trace.status,
+                    trace.input_summary,
+                    self._dumps(trace.final_output) if trace.final_output is not None else None,
+                    self._dumps(trace.tags),
+                    self._dumps(trace.metadata),
+                    trace.total_latency_ms,
+                    trace.total_tokens_in,
+                    trace.total_tokens_out,
+                    trace.span_count,
+                    trace.created_at,
+                    trace.ended_at,
+                ),
+            )
+            for sp in spans:
+                self._conn.execute(
+                    """
+                    INSERT INTO spans (
+                        id, trace_id, parent_span_id, seq, span_type, name, args_hash,
+                        input_json, output_json, error, status, latency_ms,
+                        tokens_in, tokens_out, model, replayed_from_span_id,
+                        chaos_applied_json, metadata_json, started_at, ended_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        sp.id,
+                        sp.trace_id,
+                        sp.parent_span_id,
+                        sp.seq,
+                        sp.span_type,
+                        sp.name,
+                        sp.args_hash,
+                        self._dumps(sp.input_data) if sp.input_data is not None else None,
+                        self._dumps(sp.output_data) if sp.output_data is not None else None,
+                        sp.error,
+                        sp.status,
+                        sp.latency_ms,
+                        sp.tokens_in,
+                        sp.tokens_out,
+                        sp.model,
+                        sp.replayed_from_span_id,
+                        self._dumps(sp.chaos_applied),
+                        self._dumps(sp.metadata),
+                        sp.started_at,
+                        sp.ended_at,
+                    ),
+                )
+        return TraceDetail(trace=trace, spans=spans)
 
     def _row_to_span(self, row: sqlite3.Row) -> Span:
         return Span(
@@ -358,16 +456,18 @@ class TraceStore:
         fixtures = [
             CassetteFixture(
                 span_id=s.id,
+                parent_span_id=s.parent_span_id,
                 seq=s.seq,
                 name=s.name,
                 span_type=s.span_type,
                 args_hash=s.args_hash,
-                input_data=s.input_data,
-                output_data=s.output_data,
-                error=s.error,
+                input_data=scrub_data(s.input_data) if s.input_data is not None else None,
+                output_data=scrub_data(s.output_data) if s.output_data is not None else None,
+                error=scrub_text(s.error) if s.error is not None else None,
                 tokens_in=s.tokens_in,
                 tokens_out=s.tokens_out,
                 model=s.model,
+                metadata=scrub_data(s.metadata) if s.metadata else {},
             )
             for s in detail.spans
         ]
@@ -394,6 +494,94 @@ class TraceStore:
                 ),
             )
         return cassette
+
+    @staticmethod
+    def load_cassette_spans(source: Cassette | dict[str, Any] | str | Path) -> tuple[Cassette, list[Span]]:
+        """Load a JSON cassette file, dict, or `Cassette` model into replayable `Span` fixtures (S5 fix)."""
+        if isinstance(source, Cassette):
+            cassette = source
+        elif isinstance(source, dict):
+            cassette = Cassette.model_validate(source)
+        else:
+            raw = json.loads(Path(source).read_text(encoding="utf-8"))
+            cassette = Cassette.model_validate(raw)
+
+        spans = [
+            Span(
+                id=f.span_id,
+                trace_id=cassette.source_trace_id,
+                parent_span_id=f.parent_span_id,
+                seq=f.seq,
+                span_type=f.span_type,
+                name=f.name,
+                args_hash=f.args_hash,
+                input_data=f.input_data,
+                output_data=f.output_data,
+                error=f.error,
+                status="error" if f.error else "ok",
+                tokens_in=f.tokens_in,
+                tokens_out=f.tokens_out,
+                model=f.model,
+                metadata=dict(f.metadata or {}),
+            )
+            for f in sorted(cassette.fixtures, key=lambda x: x.seq)
+        ]
+        return cassette, spans
+
+    def import_cassette(
+        self,
+        source: Cassette | dict[str, Any] | str | Path,
+        *,
+        version_tag: str = "cassette",
+        tags: list[str] | None = None,
+    ) -> TraceDetail:
+        """Import a JSON cassette file into SQLite as a replayable trace + cassette record (S5 fix)."""
+        cassette, spans = self.load_cassette_spans(source)
+        has_err = any(s.status == "error" for s in spans)
+        tr = Trace(
+            agent_name=cassette.agent_name,
+            version_tag=version_tag,
+            input_summary=f"Imported cassette {cassette.name}",
+            tags=list(dict.fromkeys([*(tags or []), "cassette"])),
+            metadata={"imported_cassette_id": cassette.id, "source_trace_id": cassette.source_trace_id},
+            status="error" if has_err else "ok",
+            final_output=spans[-1].output_data if spans else None,
+        )
+        remapped_ids: dict[str, str] = {}
+        new_spans: list[Span] = []
+        import hashlib
+
+        for sp in spans:
+            new_id = f"sp_{hashlib.sha256(f'{tr.id}:{sp.id}'.encode('utf-8')).hexdigest()[:12]}"
+            remapped_ids[sp.id] = new_id
+        for sp in spans:
+            new_spans.append(
+                sp.model_copy(
+                    update={
+                        "id": remapped_ids[sp.id],
+                        "trace_id": tr.id,
+                        "parent_span_id": remapped_ids.get(sp.parent_span_id) if sp.parent_span_id else None,
+                    }
+                )
+            )
+        detail = self.save_trace_atomic(tr, new_spans)
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO cassettes (id, name, source_trace_id, agent_name, fixtures_json, chaos_rules_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    cassette.id,
+                    cassette.name,
+                    tr.id,
+                    cassette.agent_name,
+                    self._dumps([f.model_dump() for f in cassette.fixtures]),
+                    self._dumps([r.model_dump() for r in cassette.chaos_rules]),
+                    cassette.created_at,
+                ),
+            )
+        return detail
 
     def list_cassettes(self) -> list[Cassette]:
         with self._lock:

@@ -93,7 +93,10 @@ def analytics() -> dict[str, Any]:
 @router.post("/v1/traces")
 def ingest_otlp(payload: dict[str, Any]) -> dict[str, Any]:
     """Standard OpenTelemetry OTLP/JSON trace receiver (`ExportTraceServiceRequest`)."""
-    details = ingest_otlp_json(get_store(), payload)
+    try:
+        details = ingest_otlp_json(get_store(), payload)
+    except (ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid OTLP payload: {exc}")
     return {
         "partialSuccess": {},
         "ingested_trace_ids": [d.trace.id for d in details],
@@ -118,17 +121,15 @@ def ingest_trace(body: IngestTraceRequest) -> dict[str, Any]:
     tr = Trace(
         agent_name=body.agent_name,
         version_tag=body.version_tag,
-        input_summary=scrub_data(body.input_summary),
+        input_summary=body.input_summary,
         tags=list(dict.fromkeys([*body.tags, "ingested"])),
-        metadata=scrub_data(body.metadata),
+        metadata=body.metadata,
     )
-    store.save_trace(tr)
 
     key_to_id: dict[str, str] = {}
     has_err = False
+    spans_to_save: list[Span] = []
     for idx, s in enumerate(body.spans):
-        clean_in = scrub_data(s.input_data)
-        clean_out = scrub_data(s.output_data) if s.output_data is not None else None
         parent_id = key_to_id.get(s.parent_key) if s.parent_key else None
         if s.error:
             has_err = True
@@ -138,26 +139,27 @@ def ingest_trace(body: IngestTraceRequest) -> dict[str, Any]:
             seq=idx,
             span_type=s.span_type,
             name=s.name,
-            args_hash=canonical_hash(s.name, clean_in),
-            input_data=clean_in,
-            output_data=clean_out,
+            args_hash=canonical_hash(s.name, s.input_data),
+            input_data=s.input_data,
+            output_data=s.output_data,
             error=s.error,
             status="error" if s.error else "ok",
             latency_ms=s.latency_ms,
             tokens_in=s.tokens_in,
             tokens_out=s.tokens_out,
             model=s.model,
-            metadata=scrub_data(s.metadata),
+            metadata=s.metadata,
             ended_at=utc_now(),
         )
-        store.save_span(sp)
+        spans_to_save.append(sp)
         if s.client_key:
             key_to_id[s.client_key] = sp.id
 
-    final = scrub_data(body.final_output) if body.final_output is not None else None
-    saved = store.finalize_trace_rollups(tr.id, "error" if has_err else "ok", final, utc_now())
-    assert saved is not None
-    return {"trace": saved.model_dump(), "spans": [sp.model_dump() for sp in store.get_spans(tr.id)]}
+    tr.status = "error" if has_err else "ok"
+    tr.final_output = body.final_output
+    tr.ended_at = utc_now()
+    detail = store.save_trace_atomic(tr, spans_to_save)
+    return {"trace": detail.trace.model_dump(), "spans": [sp.model_dump() for sp in detail.spans]}
 
 
 @router.get("/api/traces/{trace_id}")

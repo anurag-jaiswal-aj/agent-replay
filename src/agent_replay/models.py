@@ -88,6 +88,7 @@ class ChaosRule(BaseModel):
 
 class CassetteFixture(BaseModel):
     span_id: str
+    parent_span_id: str | None = None
     seq: int
     name: str
     span_type: SpanType
@@ -98,6 +99,7 @@ class CassetteFixture(BaseModel):
     tokens_in: int = 0
     tokens_out: int = 0
     model: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class Cassette(BaseModel):
@@ -158,6 +160,8 @@ class DeterministicRule(BaseModel):
         "regex_match",
         "citation_required",
         "max_dag_edit_distance",
+        "tool_call_count",
+        "tool_arg_equals",
     ]
     value: Any = None
     description: str = ""

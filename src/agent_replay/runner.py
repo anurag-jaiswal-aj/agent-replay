@@ -83,6 +83,7 @@ def run_target_agent(
             mode=replay_mode,
             allow_live_fallback=allow_live_fallback,
             fork_from_seq=fork_seq,
+            fork_from_span_id=fork_from_span_id,
             chaos=injector,
         )
 

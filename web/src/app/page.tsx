@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { BookmarkPlus, Check, Copy, Download, FileCode2, GitCompare, Link2, Trash2 } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, setSessionApiToken } from "@/lib/api";
 import { useAgentReplay, type Tab } from "@/hooks/useAgentReplay";
 import { useTheme } from "@/hooks/useTheme";
 import { WorkspaceHeader } from "@/components/WorkspaceHeader";
@@ -30,6 +30,7 @@ export default function HomePage() {
   const [traceView, setTraceView] = useState<"waterfall" | "graph">("waterfall");
   const [showOutput, setShowOutput] = useState(true);
   const [linkCopied, setLinkCopied] = useState(false);
+  const [tokenInput, setTokenInput] = useState("");
   const filterRef = useRef<HTMLInputElement>(null);
 
   const copyShareLink = useCallback(() => {
@@ -112,8 +113,33 @@ export default function HomePage() {
       />
 
       {ar.error && (
-        <div className="shrink-0 border-b border-err-line bg-err-soft px-5 py-2 text-xs text-err">
-          {ar.error}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-err-line bg-err-soft px-5 py-2 text-xs text-err">
+          <span>{ar.error}</span>
+          {ar.error.includes("API 401") && (
+            <form
+              className="flex items-center gap-1.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                setSessionApiToken(tokenInput);
+                setTokenInput("");
+                ar.loadAll();
+              }}
+            >
+              <input
+                type="password"
+                value={tokenInput}
+                onChange={(e) => setTokenInput(e.target.value)}
+                placeholder="Enter session API token…"
+                className="rounded border border-err-line bg-surface px-2 py-0.5 text-[11px] text-ink placeholder:text-ink-subtle focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="rounded bg-accent px-2 py-0.5 text-[11px] font-medium text-white hover:bg-accent-hover"
+              >
+                Unlock
+              </button>
+            </form>
+          )}
         </div>
       )}
       {ar.toast && (
@@ -230,13 +256,13 @@ export default function HomePage() {
                     >
                       <BookmarkPlus className="h-3 w-3" />
                     </button>
-                    <a
-                      href={api.reportUrl(ar.detail.trace.id)}
+                    <button
+                      onClick={() => api.downloadReport(ar.detail!.trace.id).catch((e) => ar.notify(String(e)))}
                       title="Download HTML report"
                       className="inline-flex items-center rounded border border-line bg-surface p-1 text-ink-muted hover:bg-subtle hover:text-ink"
                     >
                       <FileCode2 className="h-3 w-3" />
-                    </a>
+                    </button>
                     <button
                       onClick={ar.handleDownloadOtel}
                       title="Export OTLP/JSON"

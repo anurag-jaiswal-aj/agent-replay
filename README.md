@@ -4,9 +4,14 @@
 [![PyPI](https://img.shields.io/pypi/v/agentreplay-lab.svg?color=1d4ed8)](https://pypi.org/project/agentreplay-lab/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/anurag-jaiswal-aj/agent-replay/blob/main/LICENSE)
 
-**Record Python AI agent runs to SQLite and strictly replay them in tests — with zero unintended live calls.**
+**Record Python AI agent runs to SQLite or JSON cassettes and replay them fail-closed in `pytest`.**
 
-If an argument changes during replay, AgentReplay raises `ReplayMissError` instead of serving stale data or silently calling a real tool. Recorded built-in exceptions keep their original type (not a wrapper), and dataclasses/Pydantic models/`tuple`/`set`/`bytes`/`datetime`/`Decimal` round-trip faithfully (opaque objects raise `UnreplayableValueError` instead of coming back as strings).
+AgentReplay focuses on catching regression bugs in tool-calling Python agents:
+- **Every argument is hashed by default** (including `self`/`cls`, `uuid`, `timestamp`, `nonce`, and SDK kwargs like `temperature` or `system_instruction`) — no silent argument dropping.
+- **Fail-closed strict replay:** changed arguments or missing spans raise `ReplayMissError` instead of returning stale data or running live tools. If the agent swallows the error with `except Exception:`, or skips a previously recorded span, `trace_run` raises `ReplayVerificationError` on exit.
+- **Committed JSON cassettes:** export with `agentreplay export-cassette <id> --out golden.json` and replay directly in CI with `replay_cassette("golden.json", fn)` / `await areplay_cassette(...)`.
+- **Call-path forks:** forks match recorded `parent/name#occ` call paths and overlap metadata instead of shifted live sequence numbers.
+- **Faithful round-trips:** preserves built-in and custom exceptions (`KeyError` without doubled quotes, `OSError.errno`, `JSONDecodeError`, custom `__dict__` attrs), `Enum`, `init=False`/frozen dataclasses, Pydantic v2 aliases/extra fields, `tuple`/`set`/`frozenset`/`bytes`/`datetime`/`Decimal`, and real dicts containing `"__ar__"`. Redacted outputs and opaque objects raise `UnreplayableValueError` rather than returning `"[REDACTED]"` or strings.
 
 ---
 
@@ -17,8 +22,7 @@ pip install agentreplay-lab
 ```
 
 ```python
-from agent_replay import ReplayMissError, TraceStore, trace, trace_run
-from agent_replay.replay import replay_trace
+from agent_replay import ReplayMissError, TraceStore, replay_cassette, replay_trace, trace, trace_run
 
 store = TraceStore(".agentreplay/traces.db")
 
@@ -30,39 +34,46 @@ def get_balance(user: str) -> dict:
 with trace_run("bank", store) as base:
     base.final_output = get_balance("alice")
 
-# 2. Strict replay with matching args (0 live calls, exact return value)
+# 2. Export a portable JSON cassette for CI / pytest
+cassette = store.export_cassette(base.id, name="bank_alice")
+
+# 3. Strict replay from SQLite or cassette (0 live calls)
 _, out = replay_trace(store, base.id, lambda: get_balance("alice"))
 assert out == {"user": "alice", "balance": 100}
 
-# 3. Changed argument raises instead of returning Alice's balance to Bob
+# 4. Changed argument raises instead of returning Alice's balance to Bob
 try:
-    replay_trace(store, base.id, lambda: get_balance("bob"))
+    replay_cassette(cassette, lambda: get_balance("bob"))
 except ReplayMissError:
     print("Caught changed argument before calling any live tool.")
 ```
 
-*(Pass `allow_live_fallback=True` only when you explicitly want misses to hit live tools.)*
+Pass `allow_live_fallback=True` only when you explicitly want replay misses to execute live tools.
+Use `await areplay_trace(...)` / `await areplay_cassette(...)` inside an active async event loop, and `submit_traced(executor, fn, ...)` for `ThreadPoolExecutor` calls so `contextvars` propagate across threads.
 
 ---
 
 ## Security & Honest Limitations
 
-- **API Auth:** Set `AGENT_REPLAY_API_TOKEN` before exposing the server; `agentreplay serve` refuses non-loopback hosts (`0.0.0.0`) unless a token is set or `--insecure-no-auth` is passed. `docker-compose.yml` binds strictly to `127.0.0.1:8000` and `127.0.0.1:3000`.
-- **Scrubbing vs. Hashing:** `canonical_hash()` hashes raw normalized inputs via SHA-256 *before* redaction (without storing secrets). `scrub_data()` redacts URL inline passwords (`postgres://user:pass@host/db`), `api_key`, `auth_token`, `AIza`/`AQ.`, `sk-`, `ghp_`/`github_pat_`, `AKIA`, Slack tokens, and JWTs while preserving benign keys like `max_tokens` and `token_count`.
-- **Chaos Snapshot Previews:** `fork_trace_snapshot` and `POST /api/traces/{id}/chaos-sweep` are **snapshot previews** — they do *not* re-run agent code or compute a resilience score. To test real retry/recovery logic, run `agentreplay run --target module:func --replay <trace_id> --chaos rules.yaml`.
-- **CI Regression Gate:** [`eval-gate.yml`](https://github.com/anurag-jaiswal-aj/agent-replay/blob/main/.github/workflows/eval-gate.yml) executes [`examples/run_ci_agent.py`](https://github.com/anurag-jaiswal-aj/agent-replay/blob/main/examples/run_ci_agent.py) live against `demo_agent.run_support_agent` (happy path, KB-311 >\$250 policy cap, strict replay + prompt injection, strict replay + HTTP 500) and separately verifies an intentional failing canary (`eval_regression_check.yaml`) is rejected.
+- **API Auth & DNS Rebinding:** Set `AGENT_REPLAY_API_TOKEN` before exposing the API or HTTP proxy; both `agentreplay serve` and `agentreplay http-proxy` refuse non-loopback hosts without a token (unless `--insecure-no-auth` is passed). When `AGENT_REPLAY_API_TOKEN` is set, every route except `/api/health` (including `/docs`, `/redoc`, and `/openapi.json`) requires constant-time UTF-8 token auth. Without a token, an allowlist rejects foreign `Host` headers. Requests are capped by `AGENT_REPLAY_MAX_BODY_BYTES` (default `5 MB`).
+- **Centralized DB Scrubbing:** `TraceStore.save_trace()`, `save_span()`, and `save_trace_atomic()` scrub inputs, outputs, errors, and metadata at the single write boundary using a linear-time `O(n)` URL redactor (handling `@` in passwords and secret query parameters like `?api_key=` / `?token=`) plus token regexes (`AIza`/`AQ.`, `sk-`, `ghp_`/`github_pat_`, `AKIA`, Slack tokens, JWTs) while preserving benign keys (`max_tokens`, `token_count`).
+- **Hashing Secrets:** `canonical_hash()` hashes raw normalized inputs *before* redaction. By default it uses plain truncated SHA-256 (deterministic across machines); if inputs may contain low-entropy secrets (PINs/weak passwords), set `AGENT_REPLAY_HASH_KEY` to switch to keyed HMAC-SHA256.
+- **Dashboard Token Handling:** The web console no longer embeds `NEXT_PUBLIC_API_TOKEN` in the client bundle. When API auth is enabled, enter a session token in-browser (kept only in `sessionStorage`); HTML report downloads use authenticated `fetch` + Blob download.
+- **Snapshot Previews vs. Real Tests:** `fork_trace_snapshot` and `POST /api/traces/{id}/chaos-sweep` are **snapshot previews** that do *not* re-run agent code. To test real retries/recovery, use `replay_trace(..., chaos_rules=...)` or `agentreplay run --target module:func --replay <trace_id> --chaos rules.yaml`.
+- **CI Regression Gate:** [`eval-gate.yml`](https://github.com/anurag-jaiswal-aj/agent-replay/blob/main/.github/workflows/eval-gate.yml) imports the committed golden cassette [`examples/cassettes/support_triage_golden.json`](https://github.com/anurag-jaiswal-aj/agent-replay/blob/main/examples/cassettes/support_triage_golden.json), runs `demo_agent.run_support_agent` against it (strict cassette replay, exact `issue_refund` count == 1 and arg checks, >\$250 manager cap == 0 refunds, prompt-injection fork, HTTP 500 fork), fails if any eval case fails or a candidate tag is missing, and checks an intentional failing canary (`eval_regression_check.yaml`).
+- **Adapters & Known Limits:** `wrap_openai()`, `wrap_gemini()`, and `instrument_httpx_client()` support sync and async calls and strict replay blocking; generator functions raise `UnreplayableValueError` rather than silently corrupting replay. Single-node SQLite (WAL) is designed for local dev and CI, not multi-tenant hosted production.
 - **Benchmarks:** Raw numbers and limitations are in [`benchmarks/RESULTS.md`](https://github.com/anurag-jaiswal-aj/agent-replay/blob/main/benchmarks/RESULTS.md). The prompt-injection comparison showed `0/6` leaks on *both* arms with ~55% more tokens on the hardened prompt.
-- **Storage:** Single-node SQLite (WAL) — built for local dev and CI, not multi-tenant hosted production.
 
 ---
 
-## Optional Extras (Dashboard, Proxies, Evals, Playground)
+## Experimental Extras (Dashboard, Proxies, Evals, Playground)
 
-Beyond the core SDK/replay engine, the repository also includes:
+These components live in the repo alongside the core replay library and should be treated as experimental / local-dev tools:
 
-- **Web Console (`web/`):** Next.js 15 Paper-Light dashboard (with Light/Dark toggle) featuring an Overview telemetry page, Latency Waterfall & DAG viewer, `⌘K` palette, trajectory diffing, eval history, snapshot previews, and an experimental Gemini Playground / Prompt Arena.
-- **Adapters & Proxies:** `wrap_gemini()`, `wrap_openai()`, `instrument_httpx_client()`, `POST /v1/traces` (OTLP/JSON), `agentreplay mcp-proxy` (stdio JSON-RPC 2.0), and `agentreplay http-proxy`.
-- **Eval CLI:** `agentreplay eval examples/eval_suite.yaml --trials 3 --fail-below 0.80` (deterministic rules, DAG edit distance, optional Gemini judge with SQLite cache, `pass@k` summary).
+- **Web Console (`web/`):** Next.js 15 Paper-Light dashboard (Light/Dark toggle) with Overview telemetry, Latency Waterfall & DAG viewer, `⌘K` palette, trajectory diffing, eval history, snapshot previews, and a Gemini Playground / Prompt Arena.
+- **Proxies:** `agentreplay mcp-proxy` (stdio JSON-RPC 2.0, defaults to `strict_hash`, returns JSON-RPC `-32001` on miss, supports batch arrays) and `agentreplay http-proxy` (FastAPI reverse proxy with Host/token/size guards).
+- **OTLP Receiver:** `POST /v1/traces` validates the full payload in memory before persisting atomically (HTTP `400` on malformed input, zero partial traces).
+- **Eval CLI:** `agentreplay eval examples/eval_suite.yaml --trials 3 --fail-below 0.80` (deterministic rules including `tool_call_count`/`tool_arg_equals`, DAG edit distance, optional Gemini judge with SQLite cache, `pass@k` summary).
 
 ### Screenshots
 
@@ -74,7 +85,7 @@ Beyond the core SDK/replay engine, the repository also includes:
 |---|---|
 | ![Visual Diff DAG](https://raw.githubusercontent.com/anurag-jaiswal-aj/agent-replay/main/docs/screenshots/visual-diff-dag.png) | ![Live Gemini Playground](https://raw.githubusercontent.com/anurag-jaiswal-aj/agent-replay/main/docs/screenshots/playground-workbench.png) |
 
-### Run the Full Stack Locally
+### Run Locally
 
 ```bash
 git clone https://github.com/anurag-jaiswal-aj/agent-replay.git
@@ -87,6 +98,6 @@ Or from source:
 
 ```bash
 uv sync --python 3.13 --extra dev --extra gemini
-uv run pytest -v                              # 39 Python tests
-(cd web && npm ci && npm run lint && npm test) # tsc + 14 TS tests
+uv run pytest -v
+(cd web && npm ci && npm run lint && npm test)
 ```

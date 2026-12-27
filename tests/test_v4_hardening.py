@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from agent_replay import TraceStore, trace, trace_run, wrap_gemini, wrap_openai
+from agent_replay import TraceStore, __version__, trace, trace_run, wrap_gemini, wrap_openai
 from agent_replay.api import _cors_origins, app
 from agent_replay.evals import (
     compute_pass_at_k,
@@ -169,7 +169,7 @@ def test_v4_health_version(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("AGENT_REPLAY_DB", str(tmp_path / "h.db"))
     close_all_stores()
     client = TestClient(app)
-    assert client.get("/api/health").json()["version"] == "4.2.0"
+    assert client.get("/api/health").json()["version"] == __version__
     close_all_stores()
 
 

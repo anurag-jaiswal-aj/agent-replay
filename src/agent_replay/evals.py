@@ -248,6 +248,47 @@ def evaluate_rule(rule: DeterministicRule, detail: TraceDetail, dag_edit_distanc
             actual=dag_edit_distance,
         )
 
+    if rule.kind == "tool_call_count":
+        spec = rule.value or {}
+        tool = str(spec.get("tool", ""))
+        expected_n = int(spec.get("equals", 1))
+        actual_n = sum(1 for s in detail.spans if s.name == tool)
+        ok = actual_n == expected_n
+        return AssertionResult(
+            kind=rule.kind,
+            passed=ok,
+            message=f"Span '{tool}' called {actual_n}× (expected {expected_n}×)",
+            expected=expected_n,
+            actual=actual_n,
+        )
+
+    if rule.kind == "tool_arg_equals":
+        spec = rule.value or {}
+        tool = str(spec.get("tool", ""))
+        arg = str(spec.get("arg", ""))
+        expected_val = spec.get("equals")
+        matching = [s for s in detail.spans if s.name == tool]
+        if not matching:
+            return AssertionResult(
+                kind=rule.kind,
+                passed=False,
+                message=f"Span '{tool}' was not called; cannot assert {arg} == {expected_val!r}",
+                expected=expected_val,
+                actual=None,
+            )
+        actual_vals = [
+            s.input_data.get(arg) if isinstance(s.input_data, dict) else None
+            for s in matching
+        ]
+        ok = all(v == expected_val for v in actual_vals)
+        return AssertionResult(
+            kind=rule.kind,
+            passed=ok,
+            message=f"Span '{tool}'.{arg} = {actual_vals} (expected {expected_val!r})",
+            expected=expected_val,
+            actual=actual_vals,
+        )
+
     return AssertionResult(kind=rule.kind, passed=False, message=f"Unknown rule kind: {rule.kind}")
 
 
@@ -405,21 +446,26 @@ def run_eval_suite(
 
     for case in suite.cases:
         baseline = _resolve_trace(store, case.baseline_trace_id, case.baseline_tag)
-        candidate = _resolve_trace(store, case.candidate_trace_id, case.candidate_tag) or baseline
+        # Never silently fall back to grading the baseline when a candidate is missing (C10 fix).
+        candidate = _resolve_trace(store, case.candidate_trace_id, case.candidate_tag)
         if not candidate:
             results.append(
                 EvalCaseResult(
                     case_id=case.id,
                     case_name=case.name,
+                    baseline_trace_id=baseline.trace.id if baseline else None,
                     deterministic_score=0.0,
                     trajectory_score=0.0,
                     combined_score=0.0,
                     passed=False,
                     assertions=[
                         AssertionResult(
-                            kind="trace_exists",
+                            kind="candidate_exists",
                             passed=False,
-                            message="Candidate trace not found in store",
+                            message=(
+                                f"Candidate trace not found "
+                                f"(id={case.candidate_trace_id}, tag={case.candidate_tag})"
+                            ),
                         )
                     ],
                 )
@@ -498,7 +544,7 @@ def run_eval_suite(
         avg_trajectory_similarity=traj_avg,
         avg_judge_score=avg_judge,
         judge_human_agreement=store.compute_judge_agreement(),
-        passed_gate=overall >= threshold,
+        passed_gate=bool(results) and overall >= threshold and all(r.passed for r in results),
         fail_below=threshold,
         results=results,
     )

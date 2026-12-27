@@ -164,6 +164,21 @@ def export_cassette(
     console.print(f"Exported cassette [cyan]{cassette.id}[/cyan] -> {out}")
 
 
+@app.command("import-cassette")
+def import_cassette(
+    cassette_path: str = typer.Argument(..., help="Path to JSON cassette file."),
+    db: str = typer.Option(DEFAULT_DB_PATH, "--db"),
+    tag: str = typer.Option("cassette", "--tag"),
+) -> None:
+    """Import a committed JSON cassette file into SQLite as a replayable trace."""
+    store = TraceStore(db)
+    detail = store.import_cassette(cassette_path, version_tag=tag)
+    console.print(
+        f"Imported cassette [cyan]{cassette_path}[/cyan] -> trace [green]{detail.trace.id}[/green] "
+        f"({detail.trace.span_count} spans)"
+    )
+
+
 @app.command()
 def redteam(
     trace_id: str,
@@ -185,6 +200,8 @@ def mcp_proxy(
     command: str = typer.Option(..., "--command", help="Command launching the upstream stdio MCP server."),
     server_name: str = typer.Option("mcp_server", "--name", help="Label for the trace."),
     replay_trace_id: Optional[str] = typer.Option(None, "--replay", help="Replay MCP outputs from a recorded trace ID."),
+    replay_mode: str = typer.Option("strict_hash", "--mode", help="Replay mode: strict_hash (default), step_index, or hybrid."),
+    allow_live_fallback: bool = typer.Option(False, "--allow-live-fallback", help="Opt into forwarding to the real server on replay misses."),
     chaos_file: Optional[str] = typer.Option(None, "--chaos", help="Path to YAML chaos rules file."),
     db: str = typer.Option(DEFAULT_DB_PATH, "--db"),
 ) -> None:
@@ -201,6 +218,8 @@ def mcp_proxy(
             store,
             server_name=server_name,
             replay_trace_id=replay_trace_id,
+            replay_mode=replay_mode,  # type: ignore[arg-type]
+            allow_live_fallback=allow_live_fallback,
             chaos_rules=rules,
         )
     )
@@ -214,9 +233,27 @@ def http_proxy(
     agent_name: str = typer.Option("http_proxy_agent", "--name"),
     chaos_file: Optional[str] = typer.Option(None, "--chaos", help="Path to YAML chaos rules file."),
     db: str = typer.Option(DEFAULT_DB_PATH, "--db"),
+    insecure_no_auth: bool = typer.Option(
+        False,
+        "--insecure-no-auth",
+        help="Allow binding a non-loopback host without AGENT_REPLAY_API_TOKEN (unsafe on untrusted networks).",
+    ),
 ) -> None:
     """Start a reverse HTTP proxy recording LLM/tool traffic as scrubbed spans."""
+    import os
+
     from .proxy import create_http_proxy_app, load_chaos_yaml
+
+    loopback = host in ("127.0.0.1", "localhost", "::1")
+    has_token = bool(os.environ.get("AGENT_REPLAY_API_TOKEN"))
+    allow_env = os.environ.get("AGENT_REPLAY_ALLOW_UNAUTH") == "1"
+    if not loopback and not has_token and not insecure_no_auth and not allow_env:
+        console.print(
+            "[red]Refusing to bind non-loopback host "
+            f"'{host}' without AGENT_REPLAY_API_TOKEN.[/red] "
+            "Set AGENT_REPLAY_API_TOKEN or pass --insecure-no-auth (or AGENT_REPLAY_ALLOW_UNAUTH=1)."
+        )
+        raise typer.Exit(code=1)
 
     store = TraceStore(db)
     proxy_app = create_http_proxy_app(

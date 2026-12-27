@@ -25,9 +25,23 @@ def test_secret_scrubber_and_canonical_hash() -> None:
     assert cleaned["headers"]["Authorization"] == "[REDACTED]"
     assert "[REDACTED_GEMINI_KEY]" in cleaned["note"]
 
+    # By default canonical_hash() includes EVERY argument (never silently drops timestamp/request_id).
     h1 = canonical_hash("search", {"query": "refund", "timestamp": "t1", "request_id": "1"})
     h2 = canonical_hash("search", {"query": "refund", "timestamp": "t2", "request_id": "2"})
-    assert h1 == h2
+    assert h1 != h2
+
+    # Callers may explicitly opt into ignoring volatile keys.
+    h3 = canonical_hash(
+        "search",
+        {"query": "refund", "timestamp": "t1", "request_id": "1"},
+        volatile_keys={"timestamp", "request_id"},
+    )
+    h4 = canonical_hash(
+        "search",
+        {"query": "refund", "timestamp": "t2", "request_id": "2"},
+        volatile_keys={"timestamp", "request_id"},
+    )
+    assert h3 == h4
 
 
 async def test_async_parallel_span_dag_linkage(tmp_path: Path) -> None:
