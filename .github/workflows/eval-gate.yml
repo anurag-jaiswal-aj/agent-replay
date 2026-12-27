@@ -1,0 +1,39 @@
+name: AgentReplay Eval Gate
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  eval-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install AgentReplay
+        run: uv sync --extra dev
+
+      - name: Run unit and API tests
+        run: uv run pytest -q
+
+      - name: Seed baseline and run 3-tier eval gate
+        env:
+          # Optional: add GEMINI_API_KEY repo secret to enable LLM-as-a-Judge tier.
+          # Deterministic rules + trajectory DAG diff run at $0 with no key required.
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          AGENT_REPLAY_DB: .agentreplay/ci.db
+        run: |
+          uv run python examples/seed_demo.py --db "$AGENT_REPLAY_DB"
+          uv run agentreplay eval examples/eval_suite.yaml --db "$AGENT_REPLAY_DB" --fail-below 0.80 --report eval-report.md
+
+      - name: Upload eval report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agentreplay-eval-report
+          path: eval-report.md

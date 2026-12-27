@@ -1,0 +1,10 @@
+# Example chaos rules for `agentreplay mcp-proxy --chaos examples/chaos_rules.yaml`
+# or `agentreplay http-proxy --chaos examples/chaos_rules.yaml`
+rules:
+  - target_name: lookup_order
+    target_type: mcp
+    fault: schema_field_rename
+    occurrence: 1
+    params:
+      old_key: status
+      new_key: order_state_v2
