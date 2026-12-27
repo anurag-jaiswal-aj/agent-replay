@@ -13,6 +13,7 @@ import {
 } from "@xyflow/react";
 import { AlertTriangle, GitBranch } from "lucide-react";
 import type { Span, SpanType } from "@/lib/types";
+import { formatDuration } from "@/lib/time";
 
 interface SpanNodeData extends Record<string, unknown> {
   span: Span;
@@ -45,7 +46,7 @@ function SpanNode({ data }: NodeProps<Node<SpanNodeData>>) {
 
   return (
     <div
-      className={`min-w-[185px] max-w-[210px] rounded-md border bg-[#141416] px-3 py-2 transition ${borderClass} ${
+      className={`min-w-[188px] max-w-[214px] rounded-md border bg-[#131316] px-3 py-2 transition ${borderClass} ${
         selected ? "ring-1 ring-zinc-200 ring-offset-2 ring-offset-[#0c0c0e]" : "hover:border-zinc-500"
       }`}
     >
@@ -59,7 +60,7 @@ function SpanNode({ data }: NodeProps<Node<SpanNodeData>>) {
       </div>
       <div className="mt-1 truncate font-mono text-[12px] font-medium text-zinc-100">{span.name}</div>
       <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-zinc-500 tabular-nums">
-        <span>{span.latency_ms.toFixed(1)}ms</span>
+        <span>{formatDuration(span.latency_ms)}</span>
         {span.tokens_in + span.tokens_out > 0 && <span>· {span.tokens_in + span.tokens_out}t</span>}
         {isReplayed && (
           <span className="inline-flex items-center gap-0.5 text-sky-400">
@@ -125,8 +126,8 @@ function layoutSpans(spans: Span[], selectedSpanId: string | null): { nodes: Nod
     }
   }
 
-  const X_GAP = 235;
-  const Y_GAP = 126;
+  const X_GAP = 238;
+  const Y_GAP = 124;
   const nodes: Node<SpanNodeData>[] = [];
   rows.forEach((row, rIdx) => {
     const totalWidth = (row.length - 1) * X_GAP;
@@ -177,19 +178,19 @@ export function TraceDAG({
   const { nodes, edges } = useMemo(() => layoutSpans(spans, selectedSpanId), [spans, selectedSpanId]);
 
   return (
-    <div className="h-[520px] w-full min-w-0 overflow-hidden rounded-lg border border-zinc-800/90 bg-[#0c0c0e]">
+    <div className="h-full w-full min-h-0 min-w-0 bg-[#0c0c0e]">
       <ReactFlow
         key={traceKey || "empty"}
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
         fitView
-        minZoom={0.4}
-        fitViewOptions={{ padding: 0.22 }}
+        minZoom={0.35}
+        fitViewOptions={{ padding: 0.2 }}
         onNodeClick={(_, node) => onSelectSpan(node.data.span)}
         proOptions={{ hideAttribution: true }}
       >
-        <Background color="#27272a" gap={22} size={1} />
+        <Background color="#242429" gap={22} size={1} />
         <Controls showInteractive={false} />
       </ReactFlow>
     </div>
