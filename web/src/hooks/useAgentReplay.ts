@@ -23,11 +23,11 @@ import type {
 } from "@/lib/types";
 import type { FilterChip } from "@/components/TraceSidebar";
 
-export type Tab = "playground" | "dag" | "arena" | "diff" | "evals" | "chaos";
-const VALID_TABS: Tab[] = ["playground", "dag", "arena", "diff", "evals", "chaos"];
+export type Tab = "overview" | "playground" | "dag" | "arena" | "diff" | "evals" | "chaos";
+const VALID_TABS: Tab[] = ["overview", "playground", "dag", "arena", "diff", "evals", "chaos"];
 
 export function useAgentReplay() {
-  const [tab, setTabState] = useState<Tab>("playground");
+  const [tab, setTabState] = useState<Tab>("overview");
   const [loading, setLoading] = useState(true);
   const [traces, setTraces] = useState<Trace[]>([]);
   const [selectedTraceId, setSelectedTraceId] = useState("");

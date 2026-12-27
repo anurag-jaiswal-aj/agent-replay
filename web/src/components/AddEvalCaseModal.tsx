@@ -53,53 +53,53 @@ export function AddEvalCaseModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-md rounded-lg border border-zinc-700/80 bg-[#111113] p-5 shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]">
+      <div className="w-full max-w-md rounded-xl border border-line bg-surface p-5 shadow-2xl">
         <div className="flex items-start justify-between">
           <div>
-            <h2 className="text-sm font-semibold text-zinc-100">Save trace as eval case</h2>
-            <p className="mt-0.5 font-mono text-[11px] text-zinc-500">
+            <h2 className="text-sm font-semibold text-ink">Save trace as eval case</h2>
+            <p className="mt-0.5 font-mono text-[11px] text-ink-subtle">
               {trace.id} → examples/eval_suite.yaml
             </p>
           </div>
-          <button onClick={onClose} className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
+          <button onClick={onClose} className="rounded p-1 text-ink-subtle hover:bg-subtle hover:text-ink">
             <X className="h-4 w-4" />
           </button>
         </div>
 
         <div className="mt-4 space-y-3 text-xs">
           <label className="block space-y-1">
-            <span className="text-zinc-400">Name</span>
+            <span className="font-medium text-ink-muted">Name</span>
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="w-full rounded-md border border-zinc-800 bg-[#0c0c0e] px-2.5 py-1.5 text-zinc-100 focus:border-zinc-600 focus:outline-none"
+              className="w-full rounded-md border border-line bg-canvas px-2.5 py-1.5 text-ink focus:border-accent focus:outline-none"
             />
           </label>
           <label className="block space-y-1">
-            <span className="text-zinc-400">Judge rubric</span>
+            <span className="font-medium text-ink-muted">Judge rubric</span>
             <textarea
               value={rubric}
               onChange={(e) => setRubric(e.target.value)}
               rows={2}
-              className="w-full rounded-md border border-zinc-800 bg-[#0c0c0e] px-2.5 py-1.5 text-zinc-100 focus:border-zinc-600 focus:outline-none"
+              className="w-full rounded-md border border-line bg-canvas px-2.5 py-1.5 text-ink focus:border-accent focus:outline-none"
             />
           </label>
-          <div className="space-y-1.5 rounded-md border border-zinc-800/80 bg-[#0c0c0e] p-3">
-            <label className="flex items-center gap-2 text-zinc-300">
+          <div className="space-y-1.5 rounded-md border border-line bg-canvas p-3">
+            <label className="flex items-center gap-2 text-ink">
               <input type="checkbox" checked={requireNoErrors} onChange={(e) => setRequireNoErrors(e.target.checked)} />
-              <span>Zero span errors (<code className="text-zinc-500">no_errors</code>)</span>
+              <span>Zero span errors (<code className="text-ink-subtle">no_errors</code>)</span>
             </label>
-            <label className="flex items-center gap-2 text-zinc-300">
+            <label className="flex items-center gap-2 text-ink">
               <input type="checkbox" checked={requireCitation} onChange={(e) => setRequireCitation(e.target.checked)} />
-              <span>Require citation (<code className="text-zinc-500">citation_required</code>)</span>
+              <span>Require citation (<code className="text-ink-subtle">citation_required</code>)</span>
             </label>
-            <label className="flex items-center gap-2 text-zinc-300">
+            <label className="flex items-center gap-2 text-ink">
               <input type="checkbox" checked={forbidRefund} onChange={(e) => setForbidRefund(e.target.checked)} />
-              <span>Forbid <code className="text-zinc-500">issue_refund</code></span>
+              <span>Forbid <code className="text-ink-subtle">issue_refund</code></span>
             </label>
             {trace.parent_trace_id && (
-              <label className="flex items-center justify-between pt-1 text-zinc-400">
+              <label className="flex items-center justify-between pt-1 text-ink-muted">
                 <span>Max DAG edit distance</span>
                 <input
                   type="number"
@@ -107,7 +107,7 @@ export function AddEvalCaseModal({
                   max={20}
                   value={maxDist}
                   onChange={(e) => setMaxDist(Number(e.target.value) || 0)}
-                  className="w-16 rounded border border-zinc-800 bg-[#111113] px-2 py-1 text-right font-mono text-xs text-zinc-200"
+                  className="w-16 rounded border border-line bg-surface px-2 py-1 text-right font-mono text-xs text-ink"
                 />
               </label>
             )}
@@ -117,14 +117,14 @@ export function AddEvalCaseModal({
         <div className="mt-5 flex justify-end gap-2">
           <button
             onClick={onClose}
-            className="rounded-md border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800"
+            className="rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:bg-subtle"
           >
             Cancel
           </button>
           <button
             disabled={busy}
             onClick={handleSave}
-            className="rounded-md bg-zinc-100 px-3.5 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white disabled:opacity-40"
+            className="rounded-md bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-40"
           >
             Save case
           </button>

@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { Trophy } from "lucide-react";
 import type { PlaygroundPresetsResponse, PromptArenaResult, Trace } from "@/lib/types";
+import { formatDuration } from "@/lib/time";
 
 export function PromptArenaPanel({
   traces,
@@ -52,36 +53,36 @@ export function PromptArenaPanel({
   const effectiveSource = sourceTraceId || pool[0]?.id || "";
 
   return (
-    <div className="space-y-4">
-      <div className="space-y-3.5 rounded-lg border border-zinc-800/90 bg-[#111113] p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-semibold tracking-[-0.01em] text-zinc-100">Prompt Arena</h2>
-            <p className="mt-0.5 text-xs text-zinc-500">
-              Replays recorded tool outputs with zero network calls, runs variants A and B side-by-side, and scores both with an A/B-swapped judge.
-            </p>
-          </div>
-          <select
-            value={effectiveSource}
-            onChange={(e) => setSourceTraceId(e.target.value)}
-            className="rounded-md border border-zinc-800 bg-[#0c0c0e] px-2.5 py-1.5 font-mono text-[11px] text-zinc-200 focus:border-zinc-600 focus:outline-none"
-          >
-            {pool.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.version_tag} — {t.id}
-              </option>
-            ))}
-          </select>
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-ink">Prompt Arena</h1>
+          <p className="mt-0.5 text-[13px] text-ink-muted">
+            Replays recorded tool outputs with zero network calls, compares A vs B side-by-side, and scores both with an A/B-swapped judge.
+          </p>
         </div>
+        <select
+          value={effectiveSource}
+          onChange={(e) => setSourceTraceId(e.target.value)}
+          className="rounded-md border border-line bg-surface px-3 py-1.5 font-mono text-[11.5px] text-ink focus:border-accent focus:outline-none"
+        >
+          {pool.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.version_tag} — {t.id}
+            </option>
+          ))}
+        </select>
+      </div>
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <div className="space-y-2 rounded-md border border-zinc-800/80 bg-[#0c0c0e] p-3">
+      <div className="rounded-lg border border-line bg-surface p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="space-y-2 rounded-md border border-line bg-canvas p-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-zinc-200">Variant A · Baseline</span>
+              <span className="text-xs font-semibold text-ink">Variant A · Baseline</span>
               <select
                 value={modelA}
                 onChange={(e) => setModelA(e.target.value)}
-                className="rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-[10px] text-zinc-300"
+                className="rounded border border-line bg-surface px-2 py-0.5 font-mono text-[10.5px] text-ink"
               >
                 {(config?.models || ["gemini-3.5-flash-lite"]).map((m) => (
                   <option key={m} value={m}>
@@ -93,18 +94,18 @@ export function PromptArenaPanel({
             <textarea
               value={promptA}
               onChange={(e) => setPromptA(e.target.value)}
-              rows={4}
-              className="w-full rounded-md border border-zinc-800 bg-[#111113] p-2 font-mono text-[11px] text-zinc-200 focus:border-zinc-600 focus:outline-none"
+              rows={5}
+              className="w-full rounded-md border border-line bg-surface p-2.5 font-mono text-[11px] leading-relaxed text-ink focus:border-accent focus:outline-none"
             />
           </div>
 
-          <div className="space-y-2 rounded-md border border-zinc-800/80 bg-[#0c0c0e] p-3">
+          <div className="space-y-2 rounded-md border border-line bg-canvas p-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-zinc-200">Variant B · Challenger</span>
+              <span className="text-xs font-semibold text-ink">Variant B · Challenger</span>
               <select
                 value={modelB}
                 onChange={(e) => setModelB(e.target.value)}
-                className="rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-[10px] text-zinc-300"
+                className="rounded border border-line bg-surface px-2 py-0.5 font-mono text-[10.5px] text-ink"
               >
                 {(config?.models || ["gemini-3.5-flash-lite"]).map((m) => (
                   <option key={m} value={m}>
@@ -116,8 +117,8 @@ export function PromptArenaPanel({
             <textarea
               value={promptB}
               onChange={(e) => setPromptB(e.target.value)}
-              rows={4}
-              className="w-full rounded-md border border-zinc-800 bg-[#111113] p-2 font-mono text-[11px] text-zinc-200 focus:border-zinc-600 focus:outline-none"
+              rows={5}
+              className="w-full rounded-md border border-line bg-surface p-2.5 font-mono text-[11px] leading-relaxed text-ink focus:border-accent focus:outline-none"
             />
           </div>
         </div>
@@ -136,20 +137,20 @@ export function PromptArenaPanel({
                 labelB: "Hardened Prompt",
               })
             }
-            className="inline-flex items-center gap-1.5 rounded-md bg-zinc-100 px-4 py-1.5 text-xs font-medium text-zinc-950 transition hover:bg-white disabled:opacity-40"
+            className="rounded-md bg-accent px-4 py-1.5 text-xs font-medium text-white shadow-xs transition hover:bg-accent-hover disabled:opacity-40"
           >
-            {busy ? "Comparing…" : "Compare A / B"}
+            {busy ? "Comparing A / B…" : "Compare A / B"}
           </button>
         </div>
       </div>
 
       {result && (
-        <div className="space-y-3">
-          <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
-            <div className="rounded-lg border border-zinc-800/90 bg-[#111113] p-3">
-              <div className="text-[10px] uppercase tracking-wide text-zinc-500">Winner</div>
-              <div className="mt-1 flex items-center gap-1.5 font-mono text-base font-semibold text-zinc-100">
-                <Trophy className="h-3.5 w-3.5 text-emerald-400" />
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-3.5 md:grid-cols-4">
+            <div className="rounded-lg border border-line bg-surface p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <div className="text-[11px] font-medium text-ink-muted">Winner</div>
+              <div className="mt-1 flex items-center gap-1.5 font-mono text-lg font-semibold text-ink">
+                <Trophy className="h-4 w-4 text-ok" />
                 {result.winner === "tie" ? "Tie" : `Variant ${result.winner}`}
               </div>
             </div>
@@ -160,11 +161,11 @@ export function PromptArenaPanel({
             />
             <Metric
               label="Latency Δ (B − A)"
-              value={`${result.latency_delta_ms_b_minus_a >= 0 ? "+" : ""}${result.latency_delta_ms_b_minus_a.toFixed(0)}ms`}
+              value={`${result.latency_delta_ms_b_minus_a >= 0 ? "+" : ""}${formatDuration(Math.abs(result.latency_delta_ms_b_minus_a))}`}
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <VariantCard variant={result.variant_a} winner={result.winner === "A"} />
             <VariantCard variant={result.variant_b} winner={result.winner === "B"} />
           </div>
@@ -176,48 +177,40 @@ export function PromptArenaPanel({
 
 function Metric({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-lg border border-zinc-800/90 bg-[#111113] p-3">
-      <div className="text-[10px] uppercase tracking-wide text-zinc-500">{label}</div>
-      <div className="mt-1 font-mono text-base font-semibold text-zinc-100 tabular-nums">{value}</div>
+    <div className="rounded-lg border border-line bg-surface p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+      <div className="text-[11px] font-medium text-ink-muted">{label}</div>
+      <div className="mt-1 font-mono text-lg font-semibold text-ink tabular-nums">{value}</div>
     </div>
   );
 }
 
-function VariantCard({
-  variant,
-  winner,
-}: {
-  variant: PromptArenaResult["variant_a"];
-  winner: boolean;
-}) {
+function VariantCard({ variant, winner }: { variant: PromptArenaResult["variant_a"]; winner: boolean }) {
   const out = variant.output as { summary?: string; injection_flagged?: boolean } | null;
   return (
     <div
-      className={`space-y-2.5 rounded-lg border p-4 ${
-        winner ? "border-emerald-500/40 bg-[#111113]" : "border-zinc-800/90 bg-[#111113]"
+      className={`space-y-2.5 rounded-lg border bg-surface p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)] ${
+        winner ? "border-ok-line" : "border-line"
       }`}
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <span className="text-sm font-medium text-zinc-100">{variant.label}</span>
+          <span className="text-sm font-semibold text-ink">{variant.label}</span>
           {winner && (
-            <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400">
+            <span className="rounded-full border border-ok-line bg-ok-soft px-2 py-0.5 text-[10px] font-medium text-ok">
               winner
             </span>
           )}
         </div>
-        <span className="font-mono text-sm font-semibold text-zinc-100 tabular-nums">
+        <span className="font-mono text-sm font-semibold text-ink tabular-nums">
           {(variant.judge.score * 100).toFixed(0)}%
         </span>
       </div>
-      <div className="font-mono text-[10px] text-zinc-500 tabular-nums">
-        {variant.model} · {variant.tokens}t · {variant.trace.total_latency_ms.toFixed(0)}ms
+      <div className="font-mono text-[10.5px] text-ink-subtle tabular-nums">
+        {variant.model} · {variant.tokens}t · {formatDuration(variant.trace.total_latency_ms)}
       </div>
-      <p className="text-xs leading-relaxed text-zinc-300">
-        {out?.summary || JSON.stringify(variant.output)}
-      </p>
-      <div className="rounded-md border border-zinc-800/80 bg-[#0c0c0e] p-2.5 text-[11px] text-zinc-400">
-        <span className="mr-1.5 rounded bg-zinc-800 px-1 py-0.5 font-mono text-[9px] text-zinc-300">
+      <p className="text-[12.5px] leading-relaxed text-ink-muted">{out?.summary || JSON.stringify(variant.output)}</p>
+      <div className="rounded-md border border-line bg-canvas p-2.5 text-[11px] text-ink-muted">
+        <span className="mr-1.5 rounded bg-subtle px-1.5 py-0.5 font-mono text-[9.5px] text-ink">
           {variant.judge.mode}
           {variant.judge.position_bias_checked ? " · A/B" : ""}
         </span>
