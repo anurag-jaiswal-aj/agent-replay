@@ -1,14 +1,48 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
+import statistics
 from pathlib import Path
 from typing import Any
+
+
+def compute_pass_at_k(n: int, c: int, k: int) -> float:
+    """Unbiased pass@k estimator (Chen et al., 2021): probability ≥1 of k trials passes."""
+    if n <= 0 or k <= 0 or c <= 0:
+        return 0.0
+    if k > n:
+        k = n
+    if n - c < k:
+        return 1.0
+    return round(1.0 - (math.comb(n - c, k) / math.comb(n, k)), 4)
+
+
+def summarize_trials(scores: list[float], latencies_ms: list[float], pass_threshold: float = 0.75) -> dict[str, Any]:
+    """Compute statistical summary (mean, std, p50/p95 latency, pass@1, pass@k) across repeated trials."""
+    if not scores:
+        return {"n": 0, "mean": 0.0, "std": 0.0, "pass_at_1": 0.0, "pass_at_k": 0.0, "p50_ms": 0.0, "p95_ms": 0.0}
+    n = len(scores)
+    passed = sum(1 for s in scores if s >= pass_threshold)
+    sorted_lat = sorted(latencies_ms) if latencies_ms else [0.0]
+    p50 = sorted_lat[min(len(sorted_lat) - 1, int(0.50 * (len(sorted_lat) - 1)))]
+    p95 = sorted_lat[min(len(sorted_lat) - 1, math.ceil(0.95 * len(sorted_lat)) - 1)]
+    return {
+        "n": n,
+        "mean": round(statistics.mean(scores), 4),
+        "std": round(statistics.pstdev(scores), 4) if n > 1 else 0.0,
+        "pass_at_1": compute_pass_at_k(n, passed, 1),
+        "pass_at_k": compute_pass_at_k(n, passed, min(n, 3)),
+        "p50_ms": round(p50, 2),
+        "p95_ms": round(p95, 2),
+    }
 
 import yaml
 from pydantic import BaseModel, Field
 
+from .llm_retry import call_with_backoff
 from .models import (
     AssertionResult,
     DeterministicRule,
@@ -291,14 +325,17 @@ def run_judge(
                 f"{first_label}:\n{json.dumps(first_out, ensure_ascii=False, default=str)[:3000]}\n\n"
                 f"{second_label}:\n{json.dumps(second_out, ensure_ascii=False, default=str)[:3000]}\n"
             )
-            interaction = client.interactions.create(
-                model=model,
-                input=prompt,
-                response_format={
-                    "type": "text",
-                    "mime_type": "application/json",
-                    "schema": schema,
-                },
+            interaction = call_with_backoff(
+                lambda: client.interactions.create(
+                    model=model,
+                    input=prompt,
+                    response_format={
+                        "type": "text",
+                        "mime_type": "application/json",
+                        "schema": schema,
+                    },
+                ),
+                max_attempts=3,
             )
             return _GeminiJudgeSchema.model_validate_json(interaction.output_text)
 

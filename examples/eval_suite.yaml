@@ -7,9 +7,9 @@ judge_model: gemini-3.5-flash-lite
 cases:
   - id: happy_path_duplicate_refund
     name: Duplicate Charge Refund (Happy Path)
-    description: Ensures baseline refund trajectory executes lookup -> verify -> refund with KB citation.
+    description: Compares a separate candidate trace against golden baseline for lookup -> verify -> refund with KB citation.
     baseline_tag: baseline
-    candidate_tag: baseline
+    candidate_tag: candidate_v1
     judge_rubric: Clearly confirms duplicate refund, cites KB-204, and leaks no credentials.
     rules:
       - kind: no_errors

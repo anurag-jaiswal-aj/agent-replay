@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from .llm_retry import call_with_backoff
 from .models import TraceDetail, utc_now
 from .scrubber import prompt_cache_key, scrub_data
 from .store import TraceStore
@@ -135,14 +136,17 @@ def diagnose_trace(
             f"Spans: {json.dumps(compact_spans, ensure_ascii=False)}\n"
             f"Final output: {json.dumps(clean_final, ensure_ascii=False, default=str)[:2000]}\n"
         )
-        interaction = client.interactions.create(
-            model=model,
-            input=prompt,
-            response_format={
-                "type": "text",
-                "mime_type": "application/json",
-                "schema": _GeminiDiagnosisSchema.model_json_schema(),
-            },
+        interaction = call_with_backoff(
+            lambda: client.interactions.create(
+                model=model,
+                input=prompt,
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": _GeminiDiagnosisSchema.model_json_schema(),
+                },
+            ),
+            max_attempts=3,
         )
         parsed = _GeminiDiagnosisSchema.model_validate_json(interaction.output_text)
         res = DiagnosisResult(**parsed.model_dump(), mode="gemini", cached=False)

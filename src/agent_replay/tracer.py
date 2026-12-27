@@ -31,7 +31,7 @@ class ReplayContext:
     _by_name: dict[str, list[Span]] = field(default_factory=dict, init=False)
     _cursor_hash: dict[tuple[str, str], int] = field(default_factory=dict, init=False)
     _cursor_name: dict[str, int] = field(default_factory=dict, init=False)
-    _live_mode: bool = field(default=False, init=False)
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
 
     def __post_init__(self) -> None:
         self._has_children = {s.parent_span_id for s in self.fixtures if s.parent_span_id}
@@ -40,10 +40,9 @@ class ReplayContext:
             self._by_name.setdefault(sp.name, []).append(sp)
 
     def match(self, seq: int, name: str, args_hash: str, span_type: SpanType = "tool") -> Span | None:
-        if self._live_mode:
-            return None
+        # Lock-safe, branch-safe fork cutoff: never mutate a shared `_live_mode` boolean
+        # across concurrent asyncio.gather() branches.
         if self.fork_from_seq is not None and seq >= self.fork_from_seq:
-            self._live_mode = True
             return None
 
         # Never short-circuit a parent orchestrator span during a nested fork;
@@ -51,26 +50,27 @@ class ReplayContext:
         if span_type == "agent" and self.fork_from_seq is not None:
             return None
 
-        if self.mode in ("strict_hash", "hybrid"):
-            key = (name, args_hash)
-            bucket = self._by_hash.get(key, [])
-            idx = self._cursor_hash.get(key, 0)
-            if idx < len(bucket):
-                cand = bucket[idx]
-                if cand.id in self._has_children and span_type == "agent":
-                    return None
-                self._cursor_hash[key] = idx + 1
-                return cand
+        with self._lock:
+            if self.mode in ("strict_hash", "hybrid"):
+                key = (name, args_hash)
+                bucket = self._by_hash.get(key, [])
+                idx = self._cursor_hash.get(key, 0)
+                if idx < len(bucket):
+                    cand = bucket[idx]
+                    if cand.id in self._has_children and span_type == "agent":
+                        return None
+                    self._cursor_hash[key] = idx + 1
+                    return cand
 
-        if self.mode in ("step_index", "hybrid"):
-            bucket = self._by_name.get(name, [])
-            idx = self._cursor_name.get(name, 0)
-            if idx < len(bucket):
-                cand = bucket[idx]
-                if cand.id in self._has_children and span_type == "agent":
-                    return None
-                self._cursor_name[name] = idx + 1
-                return cand
+            if self.mode in ("step_index", "hybrid"):
+                bucket = self._by_name.get(name, [])
+                idx = self._cursor_name.get(name, 0)
+                if idx < len(bucket):
+                    cand = bucket[idx]
+                    if cand.id in self._has_children and span_type == "agent":
+                        return None
+                    self._cursor_name[name] = idx + 1
+                    return cand
 
         return None
 

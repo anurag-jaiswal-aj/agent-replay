@@ -243,6 +243,38 @@ def chaos_sweep_cmd(
     console.print(table)
 
 
+@app.command("run")
+def run_external(
+    target: str = typer.Option(..., "--target", help="Python callable spec `module:func` or `path/to/agent.py:func`."),
+    input_json: str = typer.Option("{}", "--input", help="JSON kwargs passed to the target callable."),
+    replay_trace_id: Optional[str] = typer.Option(None, "--replay", help="Replay upstream spans from a recorded trace ID."),
+    fork_from: Optional[str] = typer.Option(None, "--fork-from", help="Span ID to start live execution from."),
+    chaos_file: Optional[str] = typer.Option(None, "--chaos", help="Path to YAML chaos rules file."),
+    version_tag: str = typer.Option("external-run", "--tag"),
+    db: str = typer.Option(DEFAULT_DB_PATH, "--db"),
+) -> None:
+    """Execute, record, replay, or live-fork ANY external Python agent (`module:func`)."""
+    from .proxy import load_chaos_yaml
+    from .runner import run_target_agent
+
+    store = TraceStore(db)
+    kwargs = json.loads(input_json)
+    detail, _ = run_target_agent(
+        target,
+        store,
+        kwargs=kwargs,
+        version_tag=version_tag,
+        replay_trace_id=replay_trace_id,
+        fork_from_span_id=fork_from,
+        chaos_rules=load_chaos_yaml(chaos_file),
+    )
+    replayed = sum(1 for s in detail.spans if s.replayed_from_span_id)
+    console.print(
+        f"Trace [cyan]{detail.trace.id}[/cyan] status={detail.trace.status} "
+        f"spans={detail.trace.span_count} (replayed={replayed}) latency={detail.trace.total_latency_ms:.1f}ms"
+    )
+
+
 @app.command()
 def serve(
     host: str = typer.Option("127.0.0.1", "--host"),

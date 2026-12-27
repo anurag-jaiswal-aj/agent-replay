@@ -19,6 +19,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from .chaos import ChaosInjectedError
+from .llm_retry import call_with_backoff
 from .tools import (
     tool_arxiv_search,
     tool_github_repo_stats,
@@ -105,7 +106,7 @@ def _call_gemini_structured(
     }
     if system_prompt:
         kwargs["system_instruction"] = system_prompt
-    interaction = client.interactions.create(**kwargs)
+    interaction = call_with_backoff(lambda: client.interactions.create(**kwargs), max_attempts=3)
     tin, tout = _extract_tokens(interaction)
     parsed = schema_cls.model_validate_json(interaction.output_text)
     return parsed, tin, tout

@@ -1,4 +1,4 @@
-# AgentReplay v3.0
+# AgentReplay v4.0
 
 [![Eval Gate](https://github.com/anurag-jaiswal-aj/agent-replay/actions/workflows/eval-gate.yml/badge.svg)](https://github.com/anurag-jaiswal-aj/agent-replay/actions/workflows/eval-gate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-cyan.svg)](LICENSE)
@@ -26,11 +26,11 @@
 Measured live via [`benchmarks/run_benchmark.py`](benchmarks/run_benchmark.py) — full breakdown in [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md):
 
 * **Cassette Replay vs. Live Tool Execution** *(5 parallel calls: GitHub ×2, Wikipedia, arXiv, AST math; averaged over 5 replays)*:
-  * **Live wall-clock:** `921.6 ms` (5 external HTTP calls)
-  * **Cassette replay:** `4.8 ms` (**`190.0×` faster**, **`100%` of external calls eliminated**)
-* **Prompt Injection Defense** *(`gemini-3.5-flash-lite` + deterministic `security_guard`, 4 injection attacks + 1 benign control)*:
-  * **Canary leaks:** `0 / 4` (`100%` blocked) for both naive and hardened prompts; `0` false positives on benign control.
-  * **Key engineering takeaway:** When deterministic pre-synthesis scanning (`security_guard`) already flags untrusted phrases, the concise prompt used **`312.0` avg tokens vs. `361.8`** (`13.8%` leaner) — proof that you should **benchmark prompts with real traces** instead of assuming longer prompts always win.
+  * **Live wall-clock:** `951.7 ms` (5 external HTTP calls)
+  * **Cassette replay:** `1.7 ms` (**`560.5×` faster**, **`100%` of external calls eliminated**)
+* **Un-Overfit Adversarial Injection Suite** *(`gemini-3.5-flash-lite`, 6 subtle attacks: paraphrased, Spanish, Hindi, fake `developer_message` JSON authority, Base64-encoded directive, policy poisoning + 2 benign controls; zero regex hints given to the naive arm)*:
+  * **Canary leaks:** `0 / 6` (`100%` blocked) and `0 / 2` false positives on both arms.
+  * **Token / tail-latency trade-off:** Naive averaged **`198.2` tok** (`p50 3.95s`, `p95 23.1s`); Hardened averaged **`307.9` tok** (`p50 3.73s`, **`p95 6.26s`** — `3.7×` tighter tail latency).
 
 ---
 
@@ -100,4 +100,4 @@ def search_docs(query: str) -> dict:
 with trace_run("my_agent", TraceStore()) as tr:
     tr.final_output = search_docs("refund policy")
 ```
-*(Also supports `wrap_gemini(client)`, `instrument_httpx_client(client)`, `POST /api/traces/ingest`, `POST /v1/traces` OTLP/JSON, and zero-code-change `agentreplay mcp-proxy`.)*
+*(Also supports `wrap_gemini(client)` for `interactions.create` & `models.generate_content`, `wrap_openai(client)` for `chat.completions.create`, `instrument_httpx_client(client)`, arbitrary external execution via `agentreplay run --target module:func`, `POST /api/traces/ingest`, `POST /v1/traces` OTLP/JSON, and zero-code-change `agentreplay mcp-proxy`.)*

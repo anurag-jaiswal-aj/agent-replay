@@ -35,6 +35,16 @@ async def seed(db_path: str) -> None:
     ) as tr_base:
         tr_base.final_output = await run_support_agent(query, customer_id)
 
+    # 1b. Real separate candidate trace (never diff baseline against itself in CI!)
+    with trace_run(
+        "support_triage_agent",
+        store,
+        input_summary=query,
+        version_tag="v1.0-candidate",
+        tags=["candidate_v1"],
+    ) as tr_cand:
+        tr_cand.final_output = await run_support_agent(query, customer_id)
+
     # 2. Export reusable cassette
     store.export_cassette(tr_base.id, name="support-duplicate-refund-golden")
 

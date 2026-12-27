@@ -1,4 +1,4 @@
-from .integrations import instrument_httpx_client, wrap_gemini
+from .integrations import instrument_httpx_client, wrap_gemini, wrap_openai
 from .models import (
     AssertionResult,
     ChaosRule,
@@ -39,4 +39,5 @@ __all__ = [
     "trace",
     "trace_run",
     "wrap_gemini",
+    "wrap_openai",
 ]

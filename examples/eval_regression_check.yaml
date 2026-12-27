@@ -1,0 +1,18 @@
+# Deliberate failing regression suite — verifies CI actually catches and blocks bad agent behavior.
+name: intentional-regression-canary
+agent_name: support_triage_agent
+fail_below: 0.90
+use_judge: false
+
+cases:
+  - id: chaos_500_must_not_error
+    name: Regression Canary (HTTP 500 Must Fail Gate)
+    description: "Asserts no_errors and required_tool (issue_refund) against the crashed chaos_500 trace."
+    baseline_tag: baseline
+    candidate_tag: chaos_500
+    rules:
+      - kind: no_errors
+      - kind: required_tool
+        value: issue_refund
+      - kind: max_dag_edit_distance
+        value: 0
