@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { BookmarkPlus, Check, Copy, Download, FileCode2, GitCompare, Link2, Trash2 } from "lucide-react";
-import { api, setSessionApiToken } from "@/lib/api";
+import { getSessionApiToken, setSessionApiToken } from "@/lib/api";
 import { useAgentReplay, type Tab } from "@/hooks/useAgentReplay";
 import { useTheme } from "@/hooks/useTheme";
 import { WorkspaceHeader } from "@/components/WorkspaceHeader";
@@ -31,14 +31,23 @@ export default function HomePage() {
   const [showOutput, setShowOutput] = useState(true);
   const [linkCopied, setLinkCopied] = useState(false);
   const [tokenInput, setTokenInput] = useState("");
+  const [tokenNotice, setTokenNotice] = useState<string | null>(null);
   const filterRef = useRef<HTMLInputElement>(null);
+  const linkTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (linkTimerRef.current !== null) window.clearTimeout(linkTimerRef.current);
+    };
+  }, []);
 
   const copyShareLink = useCallback(() => {
     if (typeof window === "undefined") return;
     navigator.clipboard.writeText(window.location.href).catch(() => {});
     setLinkCopied(true);
     ar.notify("Copied trace permalink");
-    setTimeout(() => setLinkCopied(false), 1600);
+    if (linkTimerRef.current !== null) window.clearTimeout(linkTimerRef.current);
+    linkTimerRef.current = window.setTimeout(() => setLinkCopied(false), 1600);
   }, [ar.notify]);
 
   useEffect(() => {
@@ -48,9 +57,9 @@ export default function HomePage() {
         setCmdOpen((o) => !o);
         return;
       }
-      if (cmdOpen || ar.evalModalOpen) return;
-      const el = document.activeElement;
-      const typing = el && ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName);
+      if (cmdOpen || ar.evalModalOpen || e.metaKey || e.ctrlKey || e.altKey) return;
+      const el = document.activeElement as HTMLElement | null;
+      const typing = el && (["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) || el.isContentEditable);
       if (typing) return;
 
       if (e.key === "/" && ar.tab === "dag") {
@@ -79,6 +88,7 @@ export default function HomePage() {
         tab={ar.tab}
         theme={theme}
         geminiReady={ar.geminiReady}
+        apiVersion={ar.apiVersion}
         onSelectTab={ar.setTab}
         onToggleTheme={toggleTheme}
         onRefresh={ar.loadAll}
@@ -92,11 +102,16 @@ export default function HomePage() {
         onClose={() => setCmdOpen(false)}
         onNavigate={ar.setTab}
         onSelectTrace={(id) => ar.selectTrace(id, true)}
-        onRunEval={ar.handleRunEval}
-        onDiagnose={ar.handleDiagnose}
+        onRunEval={() => {
+          if (!ar.busy) ar.handleRunEval();
+        }}
+        onDiagnose={() => {
+          if (!ar.busy) ar.handleDiagnose();
+        }}
         onCopyLink={copyShareLink}
         onToggleTheme={toggleTheme}
         onNewThread={() => {
+          if (ar.busy) return;
           ar.setChatTurns([]);
           ar.setChatSessionId("");
           ar.setLiveEvents([]);
@@ -115,31 +130,47 @@ export default function HomePage() {
       {ar.error && (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-err-line bg-err-soft px-5 py-2 text-xs text-err">
           <span>{ar.error}</span>
-          {ar.error.includes("API 401") && (
-            <form
-              className="flex items-center gap-1.5"
-              onSubmit={(e) => {
-                e.preventDefault();
-                setSessionApiToken(tokenInput);
-                setTokenInput("");
-                ar.loadAll();
-              }}
-            >
-              <input
-                type="password"
-                value={tokenInput}
-                onChange={(e) => setTokenInput(e.target.value)}
-                placeholder="Enter session API token…"
-                className="rounded border border-err-line bg-surface px-2 py-0.5 text-[11px] text-ink placeholder:text-ink-subtle focus:outline-none"
-              />
-              <button
-                type="submit"
-                className="rounded bg-accent px-2 py-0.5 text-[11px] font-medium text-white hover:bg-accent-hover"
+          <div className="flex flex-wrap items-center gap-2">
+            {tokenNotice && <span className="text-[11px] font-medium text-warn">{tokenNotice}</span>}
+            {ar.error.includes("API 401") && (
+              <form
+                className="flex items-center gap-1.5"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!setSessionApiToken(tokenInput)) {
+                    setTokenNotice("Token must contain only ASCII / ISO-8859-1 characters without spaces.");
+                    return;
+                  }
+                  setTokenNotice(null);
+                  setTokenInput("");
+                  ar.loadAll();
+                }}
               >
-                Unlock
+                <input
+                  type="password"
+                  value={tokenInput}
+                  onChange={(e) => setTokenInput(e.target.value)}
+                  aria-label="Session API token"
+                  placeholder="Enter session API token…"
+                  className="rounded border border-err-line bg-surface px-2 py-0.5 text-[11px] text-ink placeholder:text-ink-subtle focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="rounded bg-accent px-2 py-0.5 text-[11px] font-medium text-white hover:bg-accent-hover"
+                >
+                  Unlock
+                </button>
+              </form>
+            )}
+            {Boolean(getSessionApiToken()) && (
+              <button
+                onClick={ar.clearApiToken}
+                className="rounded border border-err-line bg-surface px-2 py-0.5 text-[11px] font-medium text-ink hover:bg-subtle"
+              >
+                Clear token
               </button>
-            </form>
-          )}
+            )}
+          </div>
         </div>
       )}
       {ar.toast && (
@@ -165,6 +196,27 @@ export default function HomePage() {
           </div>
 
           <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            {/* Compact trace selector on narrow viewports where sidebar is hidden */}
+            {ar.traces.length > 0 && (
+              <div className="flex items-center gap-2 border-b border-line bg-surface px-4 py-2 lg:hidden">
+                <label htmlFor="mobile-trace-select" className="text-[11px] font-medium text-ink-muted">
+                  Trace
+                </label>
+                <select
+                  id="mobile-trace-select"
+                  value={ar.selectedTraceId}
+                  onChange={(e) => ar.selectTrace(e.target.value)}
+                  className="min-w-0 flex-1 rounded-md border border-line bg-canvas px-2 py-1 font-mono text-[11px] text-ink"
+                >
+                  {ar.traces.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.version_tag} ({t.id})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             {/* Trace summary + view toggle + action bar */}
             {ar.detail && (
               <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-line bg-surface px-4 py-2">
@@ -225,6 +277,7 @@ export default function HomePage() {
                     <button
                       onClick={copyShareLink}
                       title="Copy permalink"
+                      aria-label="Copy trace permalink"
                       className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] text-ink-muted hover:bg-subtle hover:text-ink"
                     >
                       {linkCopied ? <Check className="h-3 w-3 text-ok" /> : <Link2 className="h-3 w-3" />}
@@ -244,6 +297,7 @@ export default function HomePage() {
                           ar.setTab("diff");
                         }}
                         title="Diff against parent trace"
+                        aria-label="Diff against parent trace"
                         className="inline-flex items-center gap-1 rounded border border-line bg-surface px-2 py-1 text-[11px] text-ink-muted hover:bg-subtle hover:text-ink"
                       >
                         <GitCompare className="h-3 w-3" />
@@ -252,13 +306,15 @@ export default function HomePage() {
                     <button
                       onClick={() => ar.setEvalModalOpen(true)}
                       title="Save as eval case"
+                      aria-label="Save trace as eval case"
                       className="inline-flex items-center gap-1 rounded border border-line bg-surface px-2 py-1 text-[11px] text-ink-muted hover:bg-subtle hover:text-ink"
                     >
                       <BookmarkPlus className="h-3 w-3" />
                     </button>
                     <button
-                      onClick={() => api.downloadReport(ar.detail!.trace.id).catch((e) => ar.notify(String(e)))}
+                      onClick={() => ar.handleDownloadReport(ar.detail!.trace.id)}
                       title="Download HTML report"
+                      aria-label="Download HTML report"
                       className="inline-flex items-center rounded border border-line bg-surface p-1 text-ink-muted hover:bg-subtle hover:text-ink"
                     >
                       <FileCode2 className="h-3 w-3" />
@@ -266,6 +322,7 @@ export default function HomePage() {
                     <button
                       onClick={ar.handleDownloadOtel}
                       title="Export OTLP/JSON"
+                      aria-label="Export OTLP JSON"
                       className="inline-flex items-center rounded border border-line bg-surface p-1 text-ink-muted hover:bg-subtle hover:text-ink"
                     >
                       <Download className="h-3 w-3" />
@@ -273,6 +330,7 @@ export default function HomePage() {
                     <button
                       onClick={() => ar.handleDeleteTrace(ar.detail!.trace.id)}
                       title="Delete trace"
+                      aria-label="Delete trace"
                       className="inline-flex items-center rounded border border-line bg-surface p-1 text-ink-subtle hover:border-err-line hover:bg-err-soft hover:text-err"
                     >
                       <Trash2 className="h-3 w-3" />
@@ -346,8 +404,11 @@ export default function HomePage() {
 
               <SpanInspector
                 span={ar.selectedSpan}
+                allSpans={ar.detail?.spans || []}
+                isLiveResearch={ar.detail?.trace.agent_name === "live_research_agent"}
                 redteamSuggestions={ar.redteam}
                 busy={ar.busy}
+                onSelectSpan={ar.setSelectedSpan}
                 onFork={ar.handleFork}
                 onGenerateRedteam={ar.handleRedteam}
                 onExportCassette={ar.handleExportCassette}
@@ -391,6 +452,7 @@ export default function HomePage() {
                 ar.setArenaTraceId(id);
                 ar.setTab("arena");
               }}
+              onDownloadReport={ar.handleDownloadReport}
             />
           )}
 

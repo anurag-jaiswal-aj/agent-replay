@@ -38,19 +38,33 @@ export function computeOutcomeBreakdown(traces: TelemetryTraceInput[]) {
   const total = traces.length;
   let ok = 0;
   let error = 0;
+  let running = 0;
   let chaos = 0;
+  let cleanOk = 0;
+  let chaosOk = 0;
   let forked = 0;
   for (const t of traces) {
-    if (t.status === "error") error += 1;
-    else ok += 1;
-    if (t.tags.includes("chaos")) chaos += 1;
+    const isChaos = t.tags.includes("chaos");
+    if (isChaos) chaos += 1;
     if (t.parent_trace_id) forked += 1;
+    if (t.status === "error") {
+      error += 1;
+    } else if (t.status === "running") {
+      running += 1;
+    } else {
+      ok += 1;
+      if (isChaos) chaosOk += 1;
+      else cleanOk += 1;
+    }
   }
   return {
     total,
     ok,
     error,
+    running,
     chaos,
+    cleanOk,
+    chaosOk,
     forked,
     errorRatePct: total > 0 ? (error / total) * 100 : 0,
   };

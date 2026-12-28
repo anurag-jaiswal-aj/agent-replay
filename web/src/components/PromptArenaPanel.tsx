@@ -50,7 +50,7 @@ export function PromptArenaPanel({
     if (!promptB && config?.strict_defense_prompt) setPromptB(config.strict_defense_prompt);
   }, [config]);
 
-  const effectiveSource = sourceTraceId || pool[0]?.id || "";
+  const effectiveSource = pool.some((t) => t.id === sourceTraceId) ? sourceTraceId : pool[0]?.id || "";
 
   return (
     <div className="space-y-5">
@@ -161,7 +161,7 @@ export function PromptArenaPanel({
             />
             <Metric
               label="Latency Δ (B − A)"
-              value={`${result.latency_delta_ms_b_minus_a >= 0 ? "+" : ""}${formatDuration(Math.abs(result.latency_delta_ms_b_minus_a))}`}
+              value={`${result.latency_delta_ms_b_minus_a >= 0 ? "+" : "-"}${formatDuration(Math.abs(result.latency_delta_ms_b_minus_a))}`}
             />
           </div>
 

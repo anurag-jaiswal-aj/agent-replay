@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { Download, Trash2 } from "lucide-react";
+import { triggerBlobDownload } from "@/lib/api";
 import type { Cassette, ChaosSweepResult, Trace } from "@/lib/types";
 
 const VERDICT_STYLE: Record<string, string> = {
@@ -32,14 +33,15 @@ export function ChaosCassettesPanel({
   const [targetId, setTargetId] = useState(selectedTraceId || traces[0]?.id || "");
   const [persistForks, setPersistForks] = useState(false);
 
+  const effectiveTarget = traces.some((t) => t.id === targetId)
+    ? targetId
+    : traces.some((t) => t.id === selectedTraceId)
+      ? selectedTraceId
+      : traces[0]?.id || "";
+
   const downloadCassette = (c: Cassette) => {
     const blob = new Blob([JSON.stringify(c, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${c.name || c.id}.cassette.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(blob, `${(c.name || c.id).replace(/[^a-zA-Z0-9._-]/g, "_")}.cassette.json`);
   };
 
   return (
@@ -53,8 +55,9 @@ export function ChaosCassettesPanel({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <select
-            value={targetId || selectedTraceId}
+            value={effectiveTarget}
             onChange={(e) => setTargetId(e.target.value)}
+            aria-label="Target trace for chaos sweep"
             className="rounded-md border border-line bg-surface px-2.5 py-1.5 font-mono text-[11.5px] text-ink focus:border-accent focus:outline-none"
           >
             {traces.map((t) => (
@@ -73,8 +76,8 @@ export function ChaosCassettesPanel({
             Save forks
           </label>
           <button
-            onClick={() => onRunSweep(targetId || selectedTraceId, persistForks)}
-            disabled={busy || !(targetId || selectedTraceId)}
+            onClick={() => onRunSweep(effectiveTarget, persistForks)}
+            disabled={busy || !effectiveTarget}
             className="rounded-md bg-accent px-3.5 py-1.5 text-xs font-medium text-white shadow-xs transition hover:bg-accent-hover disabled:opacity-40"
           >
             {busy ? "Sweeping…" : "Run sweep"}
@@ -164,14 +167,17 @@ export function ChaosCassettesPanel({
                     <button
                       onClick={() => downloadCassette(c)}
                       title="Download JSON cassette"
+                      aria-label={`Download cassette ${c.name}`}
                       className="rounded border border-line bg-surface p-1.5 text-ink-muted hover:bg-subtle hover:text-ink"
                     >
                       <Download className="h-3.5 w-3.5" />
                     </button>
                     <button
                       onClick={() => onDeleteCassette(c.id)}
+                      disabled={busy}
                       title="Delete cassette"
-                      className="rounded border border-line bg-surface p-1.5 text-ink-subtle hover:border-err-line hover:bg-err-soft hover:text-err"
+                      aria-label={`Delete cassette ${c.name}`}
+                      className="rounded border border-line bg-surface p-1.5 text-ink-subtle hover:border-err-line hover:bg-err-soft hover:text-err disabled:opacity-40"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>

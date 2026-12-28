@@ -40,7 +40,11 @@ export function DiagnosisCard({
             {diagnosis.cached ? " · cached" : ""}
           </span>
         </div>
-        <button onClick={onClose} className="rounded p-1 text-ink-subtle hover:bg-subtle hover:text-ink">
+        <button
+          onClick={onClose}
+          aria-label="Close diagnosis"
+          className="rounded p-1 text-ink-subtle hover:bg-subtle hover:text-ink"
+        >
           <X className="h-3.5 w-3.5" />
         </button>
       </div>

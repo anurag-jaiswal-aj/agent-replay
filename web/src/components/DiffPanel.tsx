@@ -41,7 +41,7 @@ function DiffNode({ data }: NodeProps<Node<DiffNodeData>>) {
       </div>
       <div className="mt-1 truncate font-mono text-[11.5px] font-semibold text-ink">{item.name}</div>
       <div className="mt-1 flex items-center gap-2 font-mono text-[10px] text-ink-subtle tabular-nums">
-        <span>{item.latency_delta_ms >= 0 ? "+" : ""}{formatDuration(Math.abs(item.latency_delta_ms))}</span>
+        <span>{item.latency_delta_ms >= 0 ? "+" : "-"}{formatDuration(Math.abs(item.latency_delta_ms))}</span>
         {item.token_delta !== 0 && <span>· {item.token_delta >= 0 ? "+" : ""}{item.token_delta}t</span>}
       </div>
       <Handle type="source" position={Position.Bottom} className="!h-1.5 !w-1.5 !border-line-strong !bg-ink-subtle" />
@@ -185,7 +185,7 @@ export function DiffPanel({
             <MetricCard label="Replayed" value={String(diff.replayed_span_count)} accent />
             <MetricCard label="Live spans" value={String(diff.live_span_count)} />
             <MetricCard label="Token Δ" value={`${diff.token_delta >= 0 ? "+" : ""}${diff.token_delta}`} />
-            <MetricCard label="Latency Δ" value={`${diff.latency_delta_ms >= 0 ? "+" : ""}${formatDuration(Math.abs(diff.latency_delta_ms))}`} />
+            <MetricCard label="Latency Δ" value={`${diff.latency_delta_ms >= 0 ? "+" : "-"}${formatDuration(Math.abs(diff.latency_delta_ms))}`} />
           </div>
 
           <div className="h-[300px] w-full min-w-0 overflow-hidden rounded-lg border border-line bg-surface shadow-[0_1px_2px_rgba(0,0,0,0.03)]">

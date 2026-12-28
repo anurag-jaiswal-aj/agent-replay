@@ -175,41 +175,42 @@ export function EvalBoard({
               </div>
             </div>
           )}
-
-          {suite && (
-            <div className="rounded-lg border border-line bg-surface p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-              <div className="mb-2.5 flex items-center justify-between">
-                <div className="text-[12px] font-semibold text-ink">
-                  Suite cases · <code className="font-mono font-normal text-ink-muted">{suite.name}</code> ({suite.cases.length})
-                </div>
-                <span className="font-mono text-[10.5px] text-ink-subtle tabular-nums">
-                  gate ≥ {(suite.fail_below * 100).toFixed(0)}%
-                </span>
-              </div>
-              <div className="divide-y divide-line/70">
-                {suite.cases.map((sc) => (
-                  <div key={sc.id} className="flex items-center justify-between gap-3 py-2 text-xs first:pt-0 last:pb-0">
-                    <div className="min-w-0">
-                      <div className="truncate font-medium text-ink">{sc.name}</div>
-                      <div className="font-mono text-[10px] text-ink-subtle">
-                        {sc.id} · {sc.rules.length} rules
-                        {sc.candidate_trace_id ? ` · ${sc.candidate_trace_id}` : sc.candidate_tag ? ` · ${sc.candidate_tag}` : ""}
-                      </div>
-                    </div>
-                    <button
-                      onClick={() => onDeleteCase(sc.id)}
-                      disabled={busy}
-                      title="Remove case"
-                      className="rounded border border-line bg-canvas p-1.5 text-ink-subtle hover:border-err-line hover:bg-err-soft hover:text-err disabled:opacity-50"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
         </>
+      )}
+
+      {suite && (
+        <div className="rounded-lg border border-line bg-surface p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div className="mb-2.5 flex items-center justify-between">
+            <div className="text-[12px] font-semibold text-ink">
+              Suite cases · <code className="font-mono font-normal text-ink-muted">{suite.name}</code> ({suite.cases.length})
+            </div>
+            <span className="font-mono text-[10.5px] text-ink-subtle tabular-nums">
+              gate ≥ {(suite.fail_below * 100).toFixed(0)}%
+            </span>
+          </div>
+          <div className="divide-y divide-line/70">
+            {suite.cases.map((sc) => (
+              <div key={sc.id} className="flex items-center justify-between gap-3 py-2 text-xs first:pt-0 last:pb-0">
+                <div className="min-w-0">
+                  <div className="truncate font-medium text-ink">{sc.name}</div>
+                  <div className="font-mono text-[10px] text-ink-subtle">
+                    {sc.id} · {sc.rules.length} rules
+                    {sc.candidate_trace_id ? ` · ${sc.candidate_trace_id}` : sc.candidate_tag ? ` · ${sc.candidate_tag}` : ""}
+                  </div>
+                </div>
+                <button
+                  onClick={() => onDeleteCase(sc.id)}
+                  disabled={busy}
+                  title="Remove case"
+                  aria-label={`Remove eval case ${sc.name}`}
+                  className="rounded border border-line bg-canvas p-1.5 text-ink-subtle hover:border-err-line hover:bg-err-soft hover:text-err disabled:opacity-50"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
       )}
     </div>
   );

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import type { EvalCaseDef, Trace } from "@/lib/types";
 
@@ -23,6 +23,18 @@ export function AddEvalCaseModal({
   const [requireCitation, setRequireCitation] = useState(true);
   const [forbidRefund, setForbidRefund] = useState(false);
   const [maxDist, setMaxDist] = useState(2);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      prevFocusRef.current = document.activeElement as HTMLElement | null;
+      window.setTimeout(() => nameRef.current?.focus(), 0);
+      return () => {
+        prevFocusRef.current?.focus?.();
+      };
+    }
+  }, [open]);
 
   useEffect(() => {
     if (trace) {
@@ -44,7 +56,8 @@ export function AddEvalCaseModal({
     onSave({
       id: slug,
       name: name.trim() || slug,
-      baseline_trace_id: trace.parent_trace_id || trace.id,
+      // Omit baseline_trace_id for root traces instead of creating a misleading self-diff case.
+      baseline_trace_id: trace.parent_trace_id || undefined,
       candidate_trace_id: trace.id,
       judge_rubric: rubric,
       rules,
@@ -53,16 +66,38 @@ export function AddEvalCaseModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]">
-      <div className="w-full max-w-md rounded-xl border border-line bg-surface p-5 shadow-2xl">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          onClose();
+        }
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="add-eval-modal-title"
+        className="w-full max-w-md rounded-xl border border-line bg-surface p-5 shadow-2xl"
+      >
         <div className="flex items-start justify-between">
           <div>
-            <h2 className="text-sm font-semibold text-ink">Save trace as eval case</h2>
+            <h2 id="add-eval-modal-title" className="text-sm font-semibold text-ink">
+              Save trace as eval case
+            </h2>
             <p className="mt-0.5 font-mono text-[11px] text-ink-subtle">
               {trace.id} → examples/eval_suite.yaml
             </p>
           </div>
-          <button onClick={onClose} className="rounded p-1 text-ink-subtle hover:bg-subtle hover:text-ink">
+          <button
+            onClick={onClose}
+            aria-label="Close modal"
+            className="rounded p-1 text-ink-subtle hover:bg-subtle hover:text-ink"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -71,6 +106,7 @@ export function AddEvalCaseModal({
           <label className="block space-y-1">
             <span className="font-medium text-ink-muted">Name</span>
             <input
+              ref={nameRef}
               value={name}
               onChange={(e) => setName(e.target.value)}
               className="w-full rounded-md border border-line bg-canvas px-2.5 py-1.5 text-ink focus:border-accent focus:outline-none"

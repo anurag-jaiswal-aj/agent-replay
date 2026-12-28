@@ -101,7 +101,7 @@ export function SpanWaterfall({
                 </div>
               </div>
 
-              <div className="relative h-5 rounded bg-subtle">
+              <div className="relative h-5 overflow-hidden rounded bg-subtle">
                 {[25, 50, 75].map((pct) => (
                   <span
                     key={pct}

@@ -128,7 +128,7 @@ export function OverviewPanel({
       <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
         <KpiCard
           label="Recorded traces"
-          value={loading ? "—" : String(outcomes.total)}
+          value={loading ? "—" : String(analytics?.total_traces ?? outcomes.total)}
           sub={
             <span>
               <span className="text-ok">{outcomes.ok} ok</span>
@@ -136,6 +136,7 @@ export function OverviewPanel({
               <span className={outcomes.error > 0 ? "text-err" : "text-ink-subtle"}>{outcomes.error} err</span>
               {" · "}
               <span>{outcomes.forked} forks</span>
+              {outcomes.total === 100 && (analytics?.total_traces ?? 0) > 100 ? " (latest 100)" : ""}
             </span>
           }
         />
@@ -246,7 +247,7 @@ export function OverviewPanel({
                       onMouseLeave={() => setHoveredTrace(null)}
                       onClick={() => onSelectTrace(tr.id)}
                       aria-label={`Inspect ${tr.version_tag}`}
-                      className="group flex h-full flex-1 items-end focus:outline-none"
+                      className="group flex h-full flex-1 items-end focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1"
                     >
                       <span
                         style={{ height: `${pct}%` }}
@@ -322,26 +323,33 @@ export function OverviewPanel({
               <div className="mt-3.5 flex h-2.5 w-full overflow-hidden rounded-full bg-subtle">
                 <span
                   className="bg-ok"
-                  style={{ width: `${(Math.max(0, outcomes.ok - outcomes.chaos) / outcomes.total) * 100}%` }}
+                  style={{ width: `${(outcomes.cleanOk / outcomes.total) * 100}%` }}
                   title="Clean OK"
                 />
                 <span
                   className="bg-warn"
-                  style={{ width: `${(outcomes.chaos / outcomes.total) * 100}%` }}
-                  title="Chaos-injected"
+                  style={{ width: `${(outcomes.chaosOk / outcomes.total) * 100}%` }}
+                  title="Chaos OK"
                 />
                 <span
                   className="bg-err"
                   style={{ width: `${(outcomes.error / outcomes.total) * 100}%` }}
                   title="Error"
                 />
+                {outcomes.running > 0 && (
+                  <span
+                    className="bg-accent"
+                    style={{ width: `${(outcomes.running / outcomes.total) * 100}%` }}
+                    title="Running"
+                  />
+                )}
               </div>
               <dl className="mt-3.5 grid grid-cols-2 gap-x-4 gap-y-2 text-[11.5px]">
                 <div className="flex items-center justify-between">
                   <dt className="flex items-center gap-1.5 text-ink-muted">
                     <span className="h-2 w-2 rounded-full bg-ok" /> Clean OK
                   </dt>
-                  <dd className="font-mono font-medium text-ink tabular-nums">{Math.max(0, outcomes.ok - outcomes.chaos)}</dd>
+                  <dd className="font-mono font-medium text-ink tabular-nums">{outcomes.cleanOk}</dd>
                 </div>
                 <div className="flex items-center justify-between">
                   <dt className="flex items-center gap-1.5 text-ink-muted">
@@ -488,16 +496,8 @@ export function OverviewPanel({
                   return (
                     <tr
                       key={tr.id}
-                      role="link"
-                      tabIndex={0}
                       onClick={() => onSelectTrace(tr.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          onSelectTrace(tr.id);
-                        }
-                      }}
-                      className="cursor-pointer transition hover:bg-subtle/70 focus-visible:bg-subtle/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                      className="cursor-pointer transition hover:bg-subtle/70"
                     >
                       <td className="px-4 py-2.5">
                         <span
@@ -516,15 +516,24 @@ export function OverviewPanel({
                         </span>
                       </td>
                       <td className="px-4 py-2.5">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-mono text-[12px] font-medium text-ink">
-                            {tr.parent_trace_id ? "↳ " : ""}
-                            {tr.version_tag}
-                          </span>
-                        </div>
-                        <div className="font-mono text-[10px] text-ink-subtle">
-                          {tr.id} · {tr.agent_name}
-                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectTrace(tr.id);
+                          }}
+                          className="text-left focus:outline-none focus-visible:underline focus-visible:text-accent"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-[12px] font-medium text-ink">
+                              {tr.parent_trace_id ? "↳ " : ""}
+                              {tr.version_tag}
+                            </span>
+                          </div>
+                          <div className="font-mono text-[10px] text-ink-subtle">
+                            {tr.id} · {tr.agent_name}
+                          </div>
+                        </button>
                       </td>
                       <td className="hidden max-w-[300px] truncate px-4 py-2.5 text-[12px] text-ink-muted md:table-cell">
                         {tr.input_summary || "—"}

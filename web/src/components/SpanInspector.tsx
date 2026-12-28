@@ -36,27 +36,35 @@ function CopyBtn({ text, label = "Copy" }: { text: string; label?: string }) {
 
 export function SpanInspector({
   span,
+  allSpans = [],
+  isLiveResearch = false,
   redteamSuggestions,
   busy,
+  onSelectSpan,
   onFork,
   onGenerateRedteam,
   onExportCassette,
 }: {
   span: Span | null;
+  allSpans?: Span[];
+  isLiveResearch?: boolean;
   redteamSuggestions: RedTeamSuggestion[];
   busy: boolean;
-  onFork: (opts: { fault: string; overrideJson: string; versionTag: string }) => void;
+  onSelectSpan?: (span: Span) => void;
+  onFork: (opts: { fault: string; overrideJson: string; versionTag: string; targetSpan?: Span }) => void;
   onGenerateRedteam: () => void;
   onExportCassette: () => void;
 }) {
   const [subTab, setSubTab] = useState<InspectorTab>("inspect");
   const [fault, setFault] = useState("");
   const [overrideJson, setOverrideJson] = useState("");
+  const [jsonError, setJsonError] = useState<string | null>(null);
   const [versionTag, setVersionTag] = useState("ui-fork");
 
   useEffect(() => {
     if (span) {
       setOverrideJson(JSON.stringify(span.output_data ?? null, null, 2));
+      setJsonError(null);
       setFault("");
       setVersionTag(`fork-${span.name}`);
     }
@@ -188,8 +196,17 @@ export function SpanInspector({
         {subTab === "fork" && (
           <div className="space-y-3">
             <p className="text-[11px] leading-relaxed text-ink-muted">
-              Upstream spans replay from the recorded cassette with zero external calls. Downstream execution resumes from{" "}
-              <code className="text-ink">{span.name}</code> with your override or injected fault.
+              {isLiveResearch ? (
+                <>
+                  Upstream spans replay from the recorded cassette; downstream execution resumes live from{" "}
+                  <code className="text-ink">{span.name}</code> with your override or injected fault.
+                </>
+              ) : (
+                <>
+                  <strong className="text-warn">Snapshot preview only:</strong> creates a modified trace copy from{" "}
+                  <code className="text-ink">{span.name}</code> without re-executing agent code.
+                </>
+              )}
             </p>
 
             <label className="block space-y-1">
@@ -224,11 +241,15 @@ export function SpanInspector({
               </div>
               <textarea
                 value={overrideJson}
-                onChange={(e) => setOverrideJson(e.target.value)}
+                onChange={(e) => {
+                  setOverrideJson(e.target.value);
+                  if (jsonError) setJsonError(null);
+                }}
                 rows={9}
                 disabled={Boolean(fault)}
                 className="w-full rounded-md border border-line bg-canvas p-2.5 font-mono text-[10.5px] leading-relaxed text-ink focus:border-accent focus:outline-none disabled:opacity-45"
               />
+              {jsonError && <span className="text-[10.5px] text-err">{jsonError}</span>}
             </label>
           </div>
         )}
@@ -268,7 +289,10 @@ export function SpanInspector({
                         </span>
                         <button
                           onClick={() => {
+                            const matched = allSpans.find((s) => s.name === rt.rule.target_name);
+                            if (matched && onSelectSpan) onSelectSpan(matched);
                             setFault(rt.rule.fault);
+                            setVersionTag(`rt-${rt.rule.target_name}`);
                             setSubTab("fork");
                           }}
                           className="shrink-0 rounded border border-line bg-surface px-2 py-0.5 text-[10px] font-medium text-ink hover:bg-subtle"
@@ -287,12 +311,27 @@ export function SpanInspector({
 
       <div className="shrink-0 border-t border-line bg-surface p-3">
         <button
-          onClick={() => onFork({ fault, overrideJson, versionTag })}
+          onClick={() => {
+            if (subTab === "inspect") {
+              setSubTab("fork");
+              return;
+            }
+            if (!fault) {
+              try {
+                JSON.parse(overrideJson);
+              } catch (err) {
+                setJsonError(err instanceof Error ? err.message : "Invalid JSON");
+                return;
+              }
+            }
+            setJsonError(null);
+            onFork({ fault, overrideJson, versionTag, targetSpan: span });
+          }}
           disabled={busy}
           className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-white shadow-xs transition hover:bg-accent-hover disabled:opacity-40"
         >
           <GitFork className="h-3.5 w-3.5" />
-          {busy ? "Forking…" : fault ? `Fork with ${fault}` : "Fork from span"}
+          {busy ? "Forking…" : subTab === "inspect" ? "Configure fork…" : fault ? `Fork with ${fault}` : "Fork from span"}
         </button>
       </div>
     </aside>

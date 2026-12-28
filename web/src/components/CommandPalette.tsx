@@ -43,14 +43,27 @@ export function CommandPalette({
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     if (open) {
+      prevFocusRef.current = document.activeElement as HTMLElement | null;
       setQuery("");
       setCursor(0);
-      setTimeout(() => inputRef.current?.focus(), 0);
+      const t = window.setTimeout(() => inputRef.current?.focus(), 0);
+      return () => {
+        window.clearTimeout(t);
+        prevFocusRef.current?.focus?.();
+      };
     }
   }, [open]);
+
+  useEffect(() => {
+    if (open) {
+      itemRefs.current[cursor]?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [cursor, open]);
 
   const items = useMemo<PaletteItem[]>(() => {
     const base: PaletteItem[] = [
@@ -113,6 +126,22 @@ export function CommandPalette({
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setCursor((c) => (items.length ? (c + 1) % items.length : 0));
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            setCursor((c) => (items.length ? (c - 1 + items.length) % items.length : 0));
+          } else if (e.key === "Enter" && items[cursor] && document.activeElement === inputRef.current) {
+            e.preventDefault();
+            items[cursor].onSelect();
+            onClose();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            onClose();
+          }
+        }}
         className="w-full max-w-xl overflow-hidden rounded-xl border border-line bg-surface shadow-2xl"
       >
         <div className="flex items-center gap-2.5 border-b border-line px-3.5 py-2.5">
@@ -121,22 +150,7 @@ export function CommandPalette({
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "ArrowDown") {
-                e.preventDefault();
-                setCursor((c) => (items.length ? (c + 1) % items.length : 0));
-              } else if (e.key === "ArrowUp") {
-                e.preventDefault();
-                setCursor((c) => (items.length ? (c - 1 + items.length) % items.length : 0));
-              } else if (e.key === "Enter" && items[cursor]) {
-                e.preventDefault();
-                items[cursor].onSelect();
-                onClose();
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                onClose();
-              }
-            }}
+            aria-activedescendant={items[cursor] ? `palette-item-${items[cursor].id}` : undefined}
             placeholder="Jump to trace, view, or run action…"
             className="w-full bg-transparent text-[13px] text-ink placeholder:text-ink-subtle focus:outline-none"
           />
@@ -161,6 +175,10 @@ export function CommandPalette({
                   return (
                     <button
                       key={it.id}
+                      id={`palette-item-${it.id}`}
+                      ref={(el) => {
+                        itemRefs.current[myIdx] = el;
+                      }}
                       onMouseEnter={() => setCursor(myIdx)}
                       onClick={() => {
                         it.onSelect();

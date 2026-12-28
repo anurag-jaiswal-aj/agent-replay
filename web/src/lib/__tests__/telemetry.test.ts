@@ -22,10 +22,28 @@ describe("telemetry helpers", () => {
     ]);
     assert.equal(out.total, 4);
     assert.equal(out.ok, 3);
+    assert.equal(out.cleanOk, 2);
+    assert.equal(out.chaosOk, 1);
     assert.equal(out.error, 1);
+    assert.equal(out.running, 0);
     assert.equal(out.chaos, 2);
     assert.equal(out.forked, 2);
     assert.equal(out.errorRatePct, 25);
+    assert.equal(out.cleanOk + out.chaosOk + out.error + out.running, out.total);
+  });
+
+  it("never double-counts chaos errors or running traces in stacked breakdown", () => {
+    const out = computeOutcomeBreakdown([
+      { id: "1", status: "ok", parent_trace_id: null, tags: [], total_latency_ms: 10, total_tokens_in: 1, total_tokens_out: 1, created_at: "2026-12-27T00:00:00Z" },
+      { id: "2", status: "error", parent_trace_id: "1", tags: ["chaos"], total_latency_ms: 20, total_tokens_in: 2, total_tokens_out: 2, created_at: "2026-12-27T00:01:00Z" },
+      { id: "3", status: "error", parent_trace_id: "1", tags: ["chaos"], total_latency_ms: 30, total_tokens_in: 3, total_tokens_out: 3, created_at: "2026-12-27T00:02:00Z" },
+      { id: "4", status: "running", parent_trace_id: null, tags: [], total_latency_ms: 0, total_tokens_in: 0, total_tokens_out: 0, created_at: "2026-12-27T00:03:00Z" },
+    ]);
+    assert.equal(out.cleanOk, 1);
+    assert.equal(out.chaosOk, 0);
+    assert.equal(out.error, 2);
+    assert.equal(out.running, 1);
+    assert.equal(out.cleanOk + out.chaosOk + out.error + out.running, out.total);
   });
 
   it("sorts traces by latency, tokens, spans, and created timestamp", () => {

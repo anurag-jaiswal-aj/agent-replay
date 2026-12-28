@@ -19,6 +19,7 @@ export function WorkspaceHeader({
   tab,
   theme,
   geminiReady,
+  apiVersion = "4.5.0",
   onSelectTab,
   onToggleTheme,
   onRefresh,
@@ -27,6 +28,7 @@ export function WorkspaceHeader({
   tab: Tab;
   theme: ThemeMode;
   geminiReady: boolean;
+  apiVersion?: string;
   onSelectTab: (t: Tab) => void;
   onToggleTheme: () => void;
   onRefresh: () => void;
@@ -39,7 +41,7 @@ export function WorkspaceHeader({
           {/* Brand mark */}
           <button
             onClick={() => onSelectTab("overview")}
-            className="flex shrink-0 items-center gap-2 text-left focus:outline-none"
+            className="flex shrink-0 items-center gap-2 rounded text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
             <span className="flex h-6 w-6 items-center justify-center rounded-md bg-accent text-white shadow-xs">
               <svg
@@ -59,7 +61,9 @@ export function WorkspaceHeader({
               </svg>
             </span>
             <span className="text-[13.5px] font-semibold tracking-[-0.02em] text-ink">AgentReplay</span>
-            <span className="rounded bg-subtle px-1.5 py-px font-mono text-[10px] font-medium text-ink-subtle">4.2</span>
+            <span className="rounded bg-subtle px-1.5 py-px font-mono text-[10px] font-medium text-ink-subtle">
+              {apiVersion}
+            </span>
           </button>
 
           {/* Primary navigation */}

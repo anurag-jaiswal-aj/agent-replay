@@ -11,7 +11,6 @@ import {
   MessageSquarePlus,
   Workflow,
 } from "lucide-react";
-import { api } from "@/lib/api";
 import { formatCitationLabel, resolveCitationUrl } from "@/lib/citations";
 import { formatDuration } from "@/lib/time";
 import type { ChatTurn, PlaygroundPreset, PlaygroundPresetsResponse, StreamEvent, TraceDetail } from "@/lib/types";
@@ -26,6 +25,7 @@ export function PlaygroundPanel({
   onNewChat,
   onOpenDag,
   onSendToArena,
+  onDownloadReport,
 }: {
   config: PlaygroundPresetsResponse | null;
   lastRun: TraceDetail | null;
@@ -43,6 +43,7 @@ export function PlaygroundPanel({
   onNewChat: () => void;
   onOpenDag: (traceId: string) => void;
   onSendToArena: (traceId: string) => void;
+  onDownloadReport: (traceId: string) => void;
 }) {
   const [question, setQuestion] = useState(
     chatTurns.length > 0
@@ -50,10 +51,20 @@ export function PlaygroundPanel({
       : "Compare the GitHub stars, forks, open issues, and license of fastapi/fastapi and django/django."
   );
   const [systemPrompt, setSystemPrompt] = useState(config?.default_system_prompt || "");
+  const [promptEdited, setPromptEdited] = useState(false);
   const [model, setModel] = useState(config?.default_model || "gemini-3.5-flash-lite");
   const [chaosRules, setChaosRules] = useState<PlaygroundPreset["chaos_rules"]>([]);
   const [versionTag, setVersionTag] = useState("live-github-compare");
   const [showPrompt, setShowPrompt] = useState(false);
+
+  React.useEffect(() => {
+    if (!promptEdited && config?.default_system_prompt) {
+      setSystemPrompt(config.default_system_prompt);
+    }
+    if (config?.default_model && !config.models.includes(model)) {
+      setModel(config.default_model);
+    }
+  }, [config, promptEdited, model]);
 
   const selectPreset = (p: PlaygroundPreset) => {
     setQuestion(p.question);
@@ -153,8 +164,11 @@ export function PlaygroundPanel({
               <div className="border-t border-line bg-canvas px-4 py-2.5">
                 <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-ink-subtle">System prompt</div>
                 <textarea
-                  value={systemPrompt || config?.default_system_prompt || ""}
-                  onChange={(e) => setSystemPrompt(e.target.value)}
+                  value={systemPrompt}
+                  onChange={(e) => {
+                    setPromptEdited(true);
+                    setSystemPrompt(e.target.value);
+                  }}
                   rows={4}
                   className="w-full resize-none bg-transparent font-mono text-[11px] leading-relaxed text-ink-muted focus:outline-none"
                 />
@@ -258,7 +272,7 @@ export function PlaygroundPanel({
                 </div>
                 <div className="flex items-center gap-1.5">
                   <button
-                    onClick={() => api.downloadReport(lastRun.trace.id).catch(() => {})}
+                    onClick={() => onDownloadReport(lastRun.trace.id)}
                     className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-muted hover:bg-subtle hover:text-ink"
                   >
                     <FileCode2 className="h-3 w-3" /> HTML

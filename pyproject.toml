@@ -1,6 +1,6 @@
 [project]
 name = "agentreplay-lab"
-version = "4.5.0"
+version = "4.6.0"
 description = "Record Python AI agent runs to SQLite and strictly replay them in pytest with fail-closed verification."
 readme = "README.md"
 requires-python = ">=3.11"

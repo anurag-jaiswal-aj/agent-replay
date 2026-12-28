@@ -17,39 +17,72 @@ import type {
 
 const BASE = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 const SESSION_TOKEN_KEY = "ar-api-token";
+const LATIN1_HEADER_SAFE = /^[\x21-\x7E\xA0-\xFF]+$/;
+
+export function isValidHeaderToken(token: string): boolean {
+  const trimmed = token.trim();
+  return trimmed.length === 0 || LATIN1_HEADER_SAFE.test(trimmed);
+}
 
 export function getSessionApiToken(): string {
   if (typeof window === "undefined") return "";
   try {
-    return window.sessionStorage.getItem(SESSION_TOKEN_KEY) || "";
+    const raw = (window.sessionStorage.getItem(SESSION_TOKEN_KEY) || "").trim();
+    if (raw && !LATIN1_HEADER_SAFE.test(raw)) {
+      window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
+      return "";
+    }
+    return raw;
   } catch {
     return "";
   }
 }
 
-export function setSessionApiToken(token: string): void {
-  if (typeof window === "undefined") return;
+export function setSessionApiToken(token: string): boolean {
+  if (typeof window === "undefined") return false;
+  const trimmed = token.trim();
+  if (trimmed && !LATIN1_HEADER_SAFE.test(trimmed)) {
+    return false;
+  }
   try {
-    if (token.trim()) window.sessionStorage.setItem(SESSION_TOKEN_KEY, token.trim());
+    if (trimmed) window.sessionStorage.setItem(SESSION_TOKEN_KEY, trimmed);
     else window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
+    return true;
   } catch {
-    // Ignore storage errors in restricted browsing contexts.
+    return false;
   }
 }
 
-function authHeaders(extra?: HeadersInit): HeadersInit {
+export function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  // Defer revocation so Safari/Firefox finish reading the Blob before invalidation.
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+function enc(segment: string): string {
+  return encodeURIComponent(segment);
+}
+
+function authHeaders(hasBody: boolean, extra?: HeadersInit): HeadersInit {
   const token = getSessionApiToken();
   return {
-    "Content-Type": "application/json",
+    ...(hasBody ? { "Content-Type": "application/json" } : {}),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(extra || {}),
   };
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const hasBody = init?.body !== undefined && init?.body !== null;
   const res = await fetch(`${BASE}${path}`, {
     ...init,
-    headers: authHeaders(init?.headers),
+    headers: authHeaders(hasBody, init?.headers),
     cache: "no-store",
   });
   if (!res.ok) {
@@ -60,12 +93,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  health: () => request<{ status: string; db: string; gemini_configured: boolean }>("/api/health"),
+  health: () => request<{ status: string; version?: string; db: string; gemini_configured: boolean }>("/api/health"),
   analytics: () => request<AnalyticsSummary>("/api/analytics"),
   listTraces: () => request<Trace[]>("/api/traces"),
-  getTrace: (id: string) => request<TraceDetail>(`/api/traces/${id}`),
-  exportOtel: (id: string) => request<Record<string, unknown>>(`/api/traces/${id}/otel`),
-  deleteTrace: (id: string) => request<{ deleted: boolean }>(`/api/traces/${id}`, { method: "DELETE" }),
+  getTrace: (id: string) => request<TraceDetail>(`/api/traces/${enc(id)}`),
+  exportOtel: (id: string) => request<Record<string, unknown>>(`/api/traces/${enc(id)}/otel`),
+  deleteTrace: (id: string) => request<{ deleted: boolean }>(`/api/traces/${enc(id)}`, { method: "DELETE" }),
   runDemo: (body: {
     query: string;
     customer_id?: string;
@@ -84,7 +117,7 @@ export const api = {
       body: JSON.stringify({ case: c }),
     }),
   deleteEvalCase: (caseId: string) =>
-    request<EvalSuiteDef>(`/api/evals/cases/${encodeURIComponent(caseId)}`, { method: "DELETE" }),
+    request<EvalSuiteDef>(`/api/evals/cases/${enc(caseId)}`, { method: "DELETE" }),
   playgroundPresets: () => request<PlaygroundPresetsResponse>("/api/playground/presets"),
   playgroundRun: (body: {
     question: string;
@@ -124,11 +157,10 @@ export const api = {
       body: JSON.stringify(body),
     }),
   diagnoseTrace: (traceId: string) =>
-    request<DiagnosisResult>(`/api/traces/${traceId}/diagnose`, { method: "POST" }),
-  reportUrl: (traceId: string) => `${BASE}/api/traces/${traceId}/report`,
+    request<DiagnosisResult>(`/api/traces/${enc(traceId)}/diagnose`, { method: "POST" }),
   async downloadReport(traceId: string): Promise<void> {
-    const res = await fetch(`${BASE}/api/traces/${traceId}/report`, {
-      headers: authHeaders(),
+    const res = await fetch(`${BASE}/api/traces/${enc(traceId)}/report`, {
+      headers: authHeaders(false),
       cache: "no-store",
     });
     if (!res.ok) {
@@ -136,12 +168,7 @@ export const api = {
       throw new Error(`API ${res.status}: ${text}`);
     }
     const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${traceId}.report.html`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(blob, `${traceId.replace(/[^a-zA-Z0-9._-]/g, "_")}.report.html`);
   },
   async playgroundStream(
     body: {
@@ -153,40 +180,56 @@ export const api = {
       history?: Array<{ question: string; answer: string }>;
       chaos_rules?: Array<{ target_name: string; target_type?: string; fault: string; params?: Record<string, unknown> }>;
     },
-    onEvent: (evt: StreamEvent) => void
+    onEvent: (evt: StreamEvent) => void,
+    signal?: AbortSignal
   ): Promise<void> {
     const res = await fetch(`${BASE}/api/playground/stream`, {
       method: "POST",
-      headers: authHeaders(),
+      headers: authHeaders(true),
       body: JSON.stringify(body),
+      signal,
     });
     if (!res.ok || !res.body) {
-      throw new Error(`Stream failed: HTTP ${res.status}`);
+      const text = await res.text().catch(() => "");
+      throw new Error(`API ${res.status}: ${text || "Stream failed"}`);
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+
+    const dispatchChunk = (chunk: string) => {
+      const line = chunk.split(/\r?\n/).find((l) => l.startsWith("data: "));
+      if (!line) return;
+      try {
+        onEvent(JSON.parse(line.slice(6)) as StreamEvent);
+      } catch (err) {
+        onEvent({
+          event: "error",
+          message: `Malformed SSE chunk: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+    };
+
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const parts = buffer.split("\n\n");
-      buffer = parts.pop() || "";
-      for (const chunk of parts) {
-        const line = chunk.split("\n").find((l) => l.startsWith("data: "));
-        if (line) {
-          onEvent(JSON.parse(line.slice(6)) as StreamEvent);
-        }
+      if (done) {
+        buffer += decoder.decode();
+        break;
       }
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split(/\r?\n\r?\n/);
+      buffer = parts.pop() || "";
+      for (const chunk of parts) dispatchChunk(chunk);
     }
+    if (buffer.trim()) dispatchChunk(buffer);
   },
   chaosSweep: (id: string, opts?: { max_rules?: number; persist_forks?: boolean; use_gemini?: boolean }) =>
-    request<ChaosSweepResult>(`/api/traces/${id}/chaos-sweep`, {
+    request<ChaosSweepResult>(`/api/traces/${enc(id)}/chaos-sweep`, {
       method: "POST",
       body: JSON.stringify({ max_rules: 8, persist_forks: false, use_gemini: false, ...(opts || {}) }),
     }),
   listCassettes: () => request<Cassette[]>("/api/cassettes"),
-  deleteCassette: (id: string) => request<{ deleted: boolean }>(`/api/cassettes/${id}`, { method: "DELETE" }),
+  deleteCassette: (id: string) => request<{ deleted: boolean }>(`/api/cassettes/${enc(id)}`, { method: "DELETE" }),
   forkTrace: (
     id: string,
     body: {
@@ -197,21 +240,21 @@ export const api = {
       note?: string;
     }
   ) =>
-    request<TraceDetail>(`/api/traces/${id}/fork`, {
+    request<TraceDetail>(`/api/traces/${enc(id)}/fork`, {
       method: "POST",
       body: JSON.stringify(body),
     }),
   diff: (baseline: string, candidate: string) =>
-    request<TraceDiff>(`/api/diff?baseline=${encodeURIComponent(baseline)}&candidate=${encodeURIComponent(candidate)}`),
+    request<TraceDiff>(`/api/diff?baseline=${enc(baseline)}&candidate=${enc(candidate)}`),
   redteam: (id: string, useGemini = false) =>
-    request<RedTeamSuggestion[]>(`/api/traces/${id}/redteam`, {
+    request<RedTeamSuggestion[]>(`/api/traces/${enc(id)}/redteam`, {
       method: "POST",
       body: JSON.stringify({ use_gemini: useGemini }),
     }),
   exportCassette: (id: string) =>
-    request<{ id: string; name: string }>(`/api/traces/${id}/cassette`, { method: "POST" }),
+    request<{ id: string; name: string }>(`/api/traces/${enc(id)}/cassette`, { method: "POST" }),
   listEvals: () => request<EvalRun[]>("/api/evals"),
-  runEval: (useJudge = true) =>
+  runEval: (useJudge = false) =>
     request<EvalRun & { markdown: string }>("/api/evals/run", {
       method: "POST",
       body: JSON.stringify({ use_judge: useJudge }),
