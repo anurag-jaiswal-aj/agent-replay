@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Optional
 
 import typer
-import uvicorn
 from dotenv import load_dotenv
 from rich.console import Console
 from rich.table import Table
@@ -242,6 +241,12 @@ def http_proxy(
     """Start a reverse HTTP proxy recording LLM/tool traffic as scrubbed spans."""
     import os
 
+    try:
+        import uvicorn
+    except ImportError:
+        console.print(r'[red]Server extras not installed.[/red] Run: pip install "agentreplay-lab\[server]"')
+        raise typer.Exit(code=1)
+
     from .proxy import create_http_proxy_app, load_chaos_yaml
 
     loopback = host in ("127.0.0.1", "localhost", "::1")
@@ -361,6 +366,12 @@ def serve(
 ) -> None:
     """Start the AgentReplay FastAPI backend."""
     import os
+
+    try:
+        import uvicorn
+    except ImportError:
+        console.print(r'[red]Server extras not installed.[/red] Run: pip install "agentreplay-lab\[server]"')
+        raise typer.Exit(code=1)
 
     loopback = host in ("127.0.0.1", "localhost", "::1")
     has_token = bool(os.environ.get("AGENT_REPLAY_API_TOKEN"))

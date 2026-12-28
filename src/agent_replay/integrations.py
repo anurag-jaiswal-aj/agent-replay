@@ -964,6 +964,90 @@ def _check_httpx_pre_chaos(run: Any, sp: Span, t0: float) -> None:
             raise ChaosInjectedError(err_msg)
 
 
+_MAX_STREAM_CAPTURE_BYTES = 10 * 1024 * 1024
+
+
+def _is_sse_response(response: httpx.Response) -> bool:
+    ctype = response.headers.get("content-type", "").lower()
+    return ctype.startswith("text/event-stream")
+
+
+class _RecordingSyncStream(httpx.SyncByteStream):
+    """Stream SSE bytes straight through while recording them for cassette replay."""
+
+    def __init__(self, inner: httpx.SyncByteStream, run: Any, sp: Span, response: httpx.Response, t0: float) -> None:
+        self._inner = inner
+        self._run = run
+        self._sp = sp
+        self._response = response
+        self._t0 = t0
+        self._buf = bytearray()
+        self._saved = False
+
+    def _finalize(self) -> None:
+        if not self._saved:
+            self._saved = True
+            _save_httpx_response(self._run, self._sp, self._response, bytes(self._buf), self._t0)
+
+    def __iter__(self):
+        try:
+            for chunk in self._inner:
+                if len(self._buf) < _MAX_STREAM_CAPTURE_BYTES:
+                    self._buf.extend(chunk[: _MAX_STREAM_CAPTURE_BYTES - len(self._buf)])
+                yield chunk
+        except Exception as exc:
+            if not self._saved:
+                self._saved = True
+                _record_adapter_error(self._run, self._sp, exc, self._t0)
+            raise
+        finally:
+            self._finalize()
+
+    def close(self) -> None:
+        try:
+            self._inner.close()
+        finally:
+            self._finalize()
+
+
+class _RecordingAsyncStream(httpx.AsyncByteStream):
+    """Async SSE pass-through stream that records chunks on completion or close."""
+
+    def __init__(self, inner: httpx.AsyncByteStream, run: Any, sp: Span, response: httpx.Response, t0: float) -> None:
+        self._inner = inner
+        self._run = run
+        self._sp = sp
+        self._response = response
+        self._t0 = t0
+        self._buf = bytearray()
+        self._saved = False
+
+    def _finalize(self) -> None:
+        if not self._saved:
+            self._saved = True
+            _save_httpx_response(self._run, self._sp, self._response, bytes(self._buf), self._t0)
+
+    async def __aiter__(self):
+        try:
+            async for chunk in self._inner:
+                if len(self._buf) < _MAX_STREAM_CAPTURE_BYTES:
+                    self._buf.extend(chunk[: _MAX_STREAM_CAPTURE_BYTES - len(self._buf)])
+                yield chunk
+        except Exception as exc:
+            if not self._saved:
+                self._saved = True
+                _record_adapter_error(self._run, self._sp, exc, self._t0)
+            raise
+        finally:
+            self._finalize()
+
+    async def aclose(self) -> None:
+        try:
+            await self._inner.aclose()
+        finally:
+            self._finalize()
+
+
 class _ReplayHTTPTransport(httpx.BaseTransport):
     def __init__(self, inner: httpx.BaseTransport) -> None:
         self._inner = inner
@@ -981,6 +1065,14 @@ class _ReplayHTTPTransport(httpx.BaseTransport):
         _check_httpx_pre_chaos(run, sp, t0)
         try:
             response = self._inner.handle_request(request)
+            if _is_sse_response(response):
+                return httpx.Response(
+                    status_code=response.status_code,
+                    headers=response.headers,
+                    stream=_RecordingSyncStream(response.stream, run, sp, response, t0),
+                    extensions=response.extensions,
+                    request=request,
+                )
             content = response.read()
             return _save_httpx_response(run, sp, response, content, t0)
         except ChaosInjectedError:
@@ -1010,6 +1102,14 @@ class _AsyncReplayHTTPTransport(httpx.AsyncBaseTransport):
         _check_httpx_pre_chaos(run, sp, t0)
         try:
             response = await self._inner.handle_async_request(request)
+            if _is_sse_response(response):
+                return httpx.Response(
+                    status_code=response.status_code,
+                    headers=response.headers,
+                    stream=_RecordingAsyncStream(response.stream, run, sp, response, t0),
+                    extensions=response.extensions,
+                    request=request,
+                )
             content = await response.aread()
             return _save_httpx_response(run, sp, response, content, t0)
         except ChaosInjectedError:

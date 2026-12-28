@@ -18,7 +18,8 @@ AgentReplay focuses on catching regression bugs in tool-calling Python agents:
 ## Quick Example
 
 ```bash
-pip install agentreplay-lab
+pip install agentreplay-lab            # core replay library + CLI (no FastAPI/Uvicorn)
+pip install "agentreplay-lab[server]"  # adds FastAPI + Uvicorn for `serve` & `http-proxy`
 ```
 
 ```python
@@ -97,7 +98,7 @@ docker compose up --build  # Bound to http://127.0.0.1:8000 & http://127.0.0.1:3
 Or from source:
 
 ```bash
-uv sync --python 3.13 --extra dev --extra gemini
+uv sync --python 3.13 --extra server --extra dev --extra gemini
 uv run pytest -v
 (cd web && npm ci && npm run lint && npm test)
 ```

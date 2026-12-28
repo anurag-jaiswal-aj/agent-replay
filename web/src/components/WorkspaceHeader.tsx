@@ -19,7 +19,7 @@ export function WorkspaceHeader({
   tab,
   theme,
   geminiReady,
-  apiVersion = "4.7.1",
+  apiVersion = "4.8.0",
   onSelectTab,
   onToggleTheme,
   onRefresh,

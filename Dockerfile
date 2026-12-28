@@ -9,7 +9,7 @@ COPY pyproject.toml uv.lock README.md ./
 COPY src ./src
 COPY examples ./examples
 
-RUN uv sync --frozen --no-dev --extra gemini \
+RUN uv sync --frozen --no-dev --extra server --extra gemini \
     && useradd --create-home --shell /bin/sh agentreplay \
     && mkdir -p /data \
     && chown -R agentreplay:agentreplay /app /data
