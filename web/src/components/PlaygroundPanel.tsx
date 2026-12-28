@@ -113,7 +113,7 @@ export function PlaygroundPanel({
     if (busy || !question.trim()) return;
     onRun({
       question,
-      systemPrompt: systemPrompt || config?.default_system_prompt || "",
+      systemPrompt: promptEdited ? systemPrompt : systemPrompt || config?.default_system_prompt || "",
       model,
       versionTag: chatTurns.length > 0 ? `chat-turn-${chatTurns.length + 1}` : versionTag || "live-research",
       chaosRules,

@@ -260,11 +260,11 @@ class ReplayContext:
                             self._recorded_errors.append(msg)
                             raise ReplayMissError(msg)
                         self._consume(cand)
-                        return "live", None
+                        return "live", cand
                     if cand.id == self._target_id or cand.id in self._descendant_ids:
                         self._consume(cand)
                         self._fork_reached = True
-                        return "live", None
+                        return "live", cand
                     if (
                         self._target_seq is not None
                         and cand.seq > self._target_seq
@@ -275,6 +275,9 @@ class ReplayContext:
                         return "live", None
                     # Pre-fork span or concurrent sibling: replay strictly if args match.
                     if self.mode == "strict_hash" and not hash_ok:
+                        if self._fork_reached:
+                            self._consume_subtree(cand.id)
+                            return "live", None
                         if self.allow_live_fallback:
                             return "fallback", None
                         msg = (
@@ -284,7 +287,7 @@ class ReplayContext:
                         )
                         self._recorded_errors.append(msg)
                         raise ReplayMissError(msg)
-                    if cand.id in self._has_children:
+                    if cand.id in self._has_children and not is_context_span:
                         # Replaying a pre-fork container skips its recorded children — mark subtree consumed.
                         self._consume_subtree(cand.id)
                     else:
@@ -366,6 +369,9 @@ class _ActiveRun:
     _seq: int = 0
     _t0_ns: int = field(default_factory=time.perf_counter_ns)
     _child_counts: dict[str, dict[str, int]] = field(default_factory=dict)
+    _max_replayed_end_ns: int = 0
+    _fork_epoch_shift_ns: int | None = None
+    _span_epoch_shifts: dict[str, int] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def next_seq(self) -> int:
@@ -383,6 +389,50 @@ class _ActiveRun:
 
     def offset_ns(self) -> int:
         return time.perf_counter_ns() - self._t0_ns
+
+    def note_replayed_end_ns(self, end_ns: int | float) -> None:
+        with self._lock:
+            iv = int(end_ns)
+            if iv > self._max_replayed_end_ns:
+                self._max_replayed_end_ns = iv
+
+    def start_offset_ns_for(self, span_id: str, replayed: Span | None, mode: _MatchStatus) -> int:
+        raw_now = self.offset_ns()
+        if self.replay is None or not self.replay._fork_active:
+            return raw_now
+        if replayed is not None:
+            rec_start = replayed.metadata.get("start_offset_ns")
+            rec_end = replayed.metadata.get("end_offset_ns")
+            if isinstance(rec_start, (int, float)) and isinstance(rec_end, (int, float)):
+                is_concurrent_target = (
+                    mode == "live"
+                    and replayed.id == self.replay._target_id
+                    and bool(self.replay._concurrent_sibling_ids)
+                )
+                if mode in ("replay", "override") or is_concurrent_target:
+                    self.note_replayed_end_ns(rec_end)
+                    return int(rec_start)
+                if mode == "live" and replayed.id in self.replay._ancestor_ids:
+                    return int(rec_start)
+        with self._lock:
+            if self.replay._fork_reached or self._max_replayed_end_ns > 0:
+                needed = max(0, self._max_replayed_end_ns + 1 - raw_now)
+                if self._fork_epoch_shift_ns is None or needed > self._fork_epoch_shift_ns:
+                    self._fork_epoch_shift_ns = needed
+                shift = self._fork_epoch_shift_ns
+                self._span_epoch_shifts[span_id] = shift
+                return raw_now + shift
+        return raw_now
+
+    def end_offset_ns_for(self, span_id: str, *, is_ancestor: bool = False) -> int:
+        raw_now = self.offset_ns()
+        with self._lock:
+            shift = self._span_epoch_shifts.pop(span_id, 0)
+            max_end = self._max_replayed_end_ns
+        val = raw_now + shift
+        if is_ancestor and max_end > val:
+            return max_end
+        return val
 
     def emit(self, event: str, payload: dict[str, Any]) -> None:
         if self.on_event is not None:
@@ -540,7 +590,16 @@ def _extract_input(
         sig = inspect.signature(func)
         bound = sig.bind_partial(*args, **kwargs)
         bound.apply_defaults()
-        return {k: v for k, v in bound.arguments.items() if k.lower() not in ignore_args}
+        result: dict[str, Any] = {}
+        for k, v in bound.arguments.items():
+            if k.lower() in ignore_args:
+                continue
+            param = sig.parameters.get(k)
+            if param is not None and param.kind == inspect.Parameter.VAR_KEYWORD and isinstance(v, dict):
+                result[k] = {wk: wv for wk, wv in v.items() if wk.lower() not in ignore_args}
+            else:
+                result[k] = v
+        return result
     except Exception:
         return {"args": list(args), "kwargs": {k: v for k, v in kwargs.items() if k.lower() not in ignore_args}}
 
@@ -584,6 +643,7 @@ def _finish_span_with_chaos(
     error: str | None = None,
     *,
     encode_typed: bool = True,
+    is_ancestor: bool = False,
 ) -> tuple[Any, str | None]:
     chaos_mutated = False
     if run.chaos and error is None:
@@ -627,17 +687,24 @@ def _finish_span_with_chaos(
     sp.status = "error" if error else "ok"
     sp.latency_ms = round(sp.latency_ms + (time.perf_counter() - t0) * 1000.0, 2)
     if "end_offset_ns" not in sp.metadata:
-        sp.metadata["end_offset_ns"] = run.offset_ns()
+        sp.metadata["end_offset_ns"] = run.end_offset_ns_for(sp.id, is_ancestor=is_ancestor)
     sp.ended_at = utc_now()
     run.store.save_span(sp)
     _emit_span_end(run, sp)
     return output_data, error
 
 
-def _record_live_exception(run: _ActiveRun, sp: Span, exc: BaseException, t0: float) -> None:
+def _record_live_exception(
+    run: _ActiveRun,
+    sp: Span,
+    exc: BaseException,
+    t0: float,
+    *,
+    is_ancestor: bool = False,
+) -> None:
     sp.metadata["recorded_exception"] = encode_exception(exc)
     if "end_offset_ns" not in sp.metadata:
-        sp.metadata["end_offset_ns"] = run.offset_ns()
+        sp.metadata["end_offset_ns"] = run.end_offset_ns_for(sp.id, is_ancestor=is_ancestor)
     sp.error = scrub_text(f"{type(exc).__name__}: {exc}")
     sp.status = "error"
     sp.latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -657,6 +724,7 @@ class _PreparedSpan:
     obj_tok: contextvars.Token[Span | None]
     path_tok: contextvars.Token[str]
     t0: float
+    is_ancestor: bool = False
 
 
 def _begin_decorated_span(
@@ -692,7 +760,7 @@ def _begin_decorated_span(
         args_hash=args_hash,
         input_data=clean_input,
         model=model,
-        metadata={"call_path": call_path, "start_offset_ns": run.offset_ns()},
+        metadata={"call_path": call_path},
     )
 
     match_mode: _MatchStatus = "live"
@@ -702,6 +770,34 @@ def _begin_decorated_span(
         if match_mode == "fallback":
             sp.metadata["replay_fallback"] = True
 
+    effective_call_path = call_path
+    if replayed is not None:
+        rec_cp = replayed.metadata.get("call_path")
+        if isinstance(rec_cp, str) and rec_cp:
+            effective_call_path = rec_cp
+        sp.metadata["call_path"] = effective_call_path
+
+    is_ancestor = bool(
+        run.replay is not None
+        and run.replay._fork_active
+        and match_mode == "live"
+        and replayed is not None
+        and replayed.id in run.replay._ancestor_ids
+    )
+    sp.metadata["start_offset_ns"] = run.start_offset_ns_for(sp.id, replayed, match_mode)
+    if (
+        run.replay is not None
+        and run.replay._fork_active
+        and match_mode == "live"
+        and replayed is not None
+        and replayed.id == run.replay._target_id
+        and run.replay._concurrent_sibling_ids
+    ):
+        rec_end = replayed.metadata.get("end_offset_ns")
+        if isinstance(rec_end, (int, float)):
+            sp.metadata["end_offset_ns"] = int(rec_end)
+            run.note_replayed_end_ns(rec_end)
+
     has_ov, ov_val = _check_override(run, span_name, replayed)
     run.store.save_span(sp)
     run.emit(
@@ -710,7 +806,7 @@ def _begin_decorated_span(
     )
     span_tok = _current_span_id.set(sp.id)
     obj_tok = _current_span_obj.set(sp)
-    path_tok = _current_call_path.set(call_path)
+    path_tok = _current_call_path.set(effective_call_path)
     return _PreparedSpan(
         sp=sp,
         mode=match_mode,
@@ -721,6 +817,7 @@ def _begin_decorated_span(
         obj_tok=obj_tok,
         path_tok=path_tok,
         t0=time.perf_counter(),
+        is_ancestor=is_ancestor,
     )
 
 
@@ -739,6 +836,8 @@ def _resolve_non_live(run: _ActiveRun, prep: _PreparedSpan, default_model: str |
             for tk in ("start_offset_ns", "end_offset_ns"):
                 if tk in prep.replayed.metadata:
                     sp.metadata[tk] = prep.replayed.metadata[tk]
+            if isinstance(prep.replayed.metadata.get("end_offset_ns"), (int, float)):
+                run.note_replayed_end_ns(prep.replayed.metadata["end_offset_ns"])
         out, err = _finish_span_with_chaos(run, sp, prep.override_value, prep.t0)
         if err:
             raise ChaosInjectedError(err)
@@ -755,6 +854,8 @@ def _resolve_non_live(run: _ActiveRun, prep: _PreparedSpan, default_model: str |
         for k in ("recorded_exception", "typed_output", "unreplayable_type", "redacted_output", "start_offset_ns", "end_offset_ns"):
             if k in rec.metadata:
                 sp.metadata[k] = rec.metadata[k]
+        if isinstance(rec.metadata.get("end_offset_ns"), (int, float)):
+            run.note_replayed_end_ns(rec.metadata["end_offset_ns"])
 
         if rec.error:
             _finish_span_with_chaos(run, sp, None, prep.t0, rec.error, encode_typed=False)
@@ -786,7 +887,7 @@ def _finalize_live(
     if tokens_fn:
         tin, tout = tokens_fn(result)
         prep.sp.tokens_in, prep.sp.tokens_out = tin, tout
-    out, err = _finish_span_with_chaos(run, prep.sp, result, prep.t0)
+    out, err = _finish_span_with_chaos(run, prep.sp, result, prep.t0, is_ancestor=prep.is_ancestor)
     if err:
         raise ChaosInjectedError(err)
     return out
@@ -822,11 +923,26 @@ def span(
         raise
     clean_input = scrub_data(input_data)
     seq = run.next_seq()
+    matched_mode: _MatchStatus = "live"
+    matched_span: Span | None = None
     if run.replay is not None:
-        run.replay.resolve(seq, name, args_hash, span_type, call_path=call_path, is_context_span=True)
+        matched_mode, matched_span = run.replay.resolve(
+            seq, name, args_hash, span_type, call_path=call_path, is_context_span=True
+        )
+    effective_call_path = call_path
+    if matched_span is not None:
+        rec_cp = matched_span.metadata.get("call_path")
+        if isinstance(rec_cp, str) and rec_cp:
+            effective_call_path = rec_cp
+    is_ancestor = bool(
+        run.replay is not None
+        and run.replay._fork_active
+        and matched_mode == "live"
+        and matched_span is not None
+        and (matched_span.id in run.replay._ancestor_ids or matched_span.id in run.replay._has_children)
+    )
     merged_meta = scrub_data(metadata or {})
-    merged_meta["call_path"] = call_path
-    merged_meta["start_offset_ns"] = run.offset_ns()
+    merged_meta["call_path"] = effective_call_path
     merged_meta["context_span"] = True
     sp = Span(
         trace_id=run.trace.id,
@@ -839,6 +955,19 @@ def span(
         model=model,
         metadata=merged_meta,
     )
+    sp.metadata["start_offset_ns"] = run.start_offset_ns_for(sp.id, matched_span, matched_mode)
+    if (
+        run.replay is not None
+        and run.replay._fork_active
+        and matched_mode == "live"
+        and matched_span is not None
+        and matched_span.id == run.replay._target_id
+        and run.replay._concurrent_sibling_ids
+    ):
+        rec_end = matched_span.metadata.get("end_offset_ns")
+        if isinstance(rec_end, (int, float)):
+            sp.metadata["end_offset_ns"] = int(rec_end)
+            run.note_replayed_end_ns(rec_end)
     run.store.save_span(sp)
     run.emit(
         "span_start",
@@ -846,18 +975,18 @@ def span(
     )
     tok = _current_span_id.set(sp.id)
     obj_tok = _current_span_obj.set(sp)
-    path_tok = _current_call_path.set(call_path)
+    path_tok = _current_call_path.set(effective_call_path)
     t0 = time.perf_counter()
     try:
         yield sp
-        out, err = _finish_span_with_chaos(run, sp, sp.output_data, t0, sp.error)
+        out, err = _finish_span_with_chaos(run, sp, sp.output_data, t0, sp.error, is_ancestor=is_ancestor)
         sp.output_data = out
         if err:
             raise ChaosInjectedError(err)
     except ChaosInjectedError:
         raise
     except BaseException as exc:
-        _record_live_exception(run, sp, exc, t0)
+        _record_live_exception(run, sp, exc, t0, is_ancestor=is_ancestor)
         raise
     finally:
         _current_call_path.reset(path_tok)
@@ -931,7 +1060,7 @@ def trace(
                     raise
                 except BaseException as exc:
                     if prep.mode != "replay":
-                        _record_live_exception(run, prep.sp, exc, prep.t0)
+                        _record_live_exception(run, prep.sp, exc, prep.t0, is_ancestor=prep.is_ancestor)
                     raise
                 finally:
                     _close_span_tokens(prep)
@@ -953,7 +1082,7 @@ def trace(
                 raise
             except BaseException as exc:
                 if prep.mode != "replay":
-                    _record_live_exception(run, prep.sp, exc, prep.t0)
+                    _record_live_exception(run, prep.sp, exc, prep.t0, is_ancestor=prep.is_ancestor)
                 raise
             finally:
                 _close_span_tokens(prep)

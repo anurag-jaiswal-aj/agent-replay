@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, CornerDownLeft, Search } from "lucide-react";
 import type { Trace } from "@/lib/types";
+import { useDialogFocusTrap } from "@/hooks/useDialogFocusTrap";
 import type { Tab } from "@/hooks/useAgentReplay";
 import { formatDuration } from "@/lib/time";
 
@@ -42,9 +43,12 @@ export function CommandPalette({
 }) {
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const prevFocusRef = useRef<HTMLElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useDialogFocusTrap(open, dialogRef, onClose);
 
   useEffect(() => {
     if (open) {
@@ -123,6 +127,7 @@ export function CommandPalette({
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
@@ -136,9 +141,6 @@ export function CommandPalette({
           } else if (e.key === "Enter" && items[cursor] && document.activeElement === inputRef.current) {
             e.preventDefault();
             items[cursor].onSelect();
-            onClose();
-          } else if (e.key === "Escape") {
-            e.preventDefault();
             onClose();
           }
         }}

@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
+import { useDialogFocusTrap } from "@/hooks/useDialogFocusTrap";
 import type { EvalCaseDef, Trace } from "@/lib/types";
 
 export function AddEvalCaseModal({
@@ -23,8 +24,11 @@ export function AddEvalCaseModal({
   const [requireCitation, setRequireCitation] = useState(true);
   const [forbidRefund, setForbidRefund] = useState(false);
   const [maxDist, setMaxDist] = useState(2);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const prevFocusRef = useRef<HTMLElement | null>(null);
+
+  useDialogFocusTrap(open && Boolean(trace), dialogRef, onClose);
 
   useEffect(() => {
     if (open) {
@@ -71,14 +75,9 @@ export function AddEvalCaseModal({
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          onClose();
-        }
-      }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="add-eval-modal-title"

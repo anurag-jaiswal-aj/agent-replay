@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Archive, Check, Copy, GitFork, ShieldAlert } from "lucide-react";
 import type { RedTeamSuggestion, Span } from "@/lib/types";
 import { formatDuration } from "@/lib/time";
@@ -51,22 +51,42 @@ export function SpanInspector({
   redteamSuggestions: RedTeamSuggestion[];
   busy: boolean;
   onSelectSpan?: (span: Span) => void;
-  onFork: (opts: { fault: string; overrideJson: string; versionTag: string; targetSpan?: Span }) => void;
+  onFork: (opts: {
+    fault: string;
+    overrideJson: string;
+    versionTag: string;
+    targetSpan?: Span;
+    chaosParams?: Record<string, unknown>;
+  }) => void;
   onGenerateRedteam: () => void;
   onExportCassette: () => void;
 }) {
   const [subTab, setSubTab] = useState<InspectorTab>("inspect");
   const [fault, setFault] = useState("");
+  const [chaosParams, setChaosParams] = useState<Record<string, unknown> | undefined>(undefined);
   const [overrideJson, setOverrideJson] = useState("");
   const [jsonError, setJsonError] = useState<string | null>(null);
   const [versionTag, setVersionTag] = useState("ui-fork");
+  const pendingStageRef = useRef<{
+    spanId: string;
+    fault: string;
+    versionTag: string;
+    params?: Record<string, unknown>;
+  } | null>(null);
 
   useEffect(() => {
-    if (span) {
-      setOverrideJson(JSON.stringify(span.output_data ?? null, null, 2));
-      setJsonError(null);
+    if (!span) return;
+    setOverrideJson(JSON.stringify(span.output_data ?? null, null, 2));
+    setJsonError(null);
+    if (pendingStageRef.current && pendingStageRef.current.spanId === span.id) {
+      setFault(pendingStageRef.current.fault);
+      setVersionTag(pendingStageRef.current.versionTag);
+      setChaosParams(pendingStageRef.current.params);
+      pendingStageRef.current = null;
+    } else {
       setFault("");
       setVersionTag(`fork-${span.name}`);
+      setChaosParams(undefined);
     }
   }, [span?.id]);
 
@@ -213,7 +233,10 @@ export function SpanInspector({
               <span className="text-[11px] font-medium text-ink-muted">Chaos fault</span>
               <select
                 value={fault}
-                onChange={(e) => setFault(e.target.value)}
+                onChange={(e) => {
+                  setFault(e.target.value);
+                  setChaosParams(undefined);
+                }}
                 className="w-full rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs text-ink focus:border-accent focus:outline-none"
               >
                 {CHAOS_OPTIONS.map((opt) => (
@@ -221,8 +244,29 @@ export function SpanInspector({
                     {opt.label}
                   </option>
                 ))}
+                {fault && !CHAOS_OPTIONS.some((opt) => opt.value === fault) && (
+                  <option value={fault}>{fault} — Custom red-team rule</option>
+                )}
               </select>
             </label>
+
+            {fault && chaosParams && Object.keys(chaosParams).length > 0 && (
+              <div className="rounded-md border border-warn-line bg-warn-soft px-2.5 py-2 text-[10.5px] text-warn">
+                <div className="flex items-center justify-between gap-2 font-medium">
+                  <span>Custom rule params staged</span>
+                  <button
+                    type="button"
+                    onClick={() => setChaosParams(undefined)}
+                    className="underline hover:opacity-80"
+                  >
+                    clear
+                  </button>
+                </div>
+                <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-all font-mono text-[10px] text-ink">
+                  {JSON.stringify(chaosParams, null, 2)}
+                </pre>
+              </div>
+            )}
 
             <label className="block space-y-1">
               <span className="text-[11px] font-medium text-ink-muted">Version tag</span>
@@ -290,9 +334,23 @@ export function SpanInspector({
                         <button
                           onClick={() => {
                             const matched = allSpans.find((s) => s.name === rt.rule.target_name);
-                            if (matched && onSelectSpan) onSelectSpan(matched);
+                            const nextParams =
+                              rt.rule.params && Object.keys(rt.rule.params).length > 0
+                                ? rt.rule.params
+                                : undefined;
+                            const nextVersion = `rt-${rt.rule.target_name}`;
+                            if (matched && matched.id !== span.id && onSelectSpan) {
+                              pendingStageRef.current = {
+                                spanId: matched.id,
+                                fault: rt.rule.fault,
+                                versionTag: nextVersion,
+                                params: nextParams,
+                              };
+                              onSelectSpan(matched);
+                            }
                             setFault(rt.rule.fault);
-                            setVersionTag(`rt-${rt.rule.target_name}`);
+                            setVersionTag(nextVersion);
+                            setChaosParams(nextParams);
                             setSubTab("fork");
                           }}
                           className="shrink-0 rounded border border-line bg-surface px-2 py-0.5 text-[10px] font-medium text-ink hover:bg-subtle"
@@ -325,7 +383,13 @@ export function SpanInspector({
               }
             }
             setJsonError(null);
-            onFork({ fault, overrideJson, versionTag, targetSpan: span });
+            onFork({
+              fault,
+              overrideJson,
+              versionTag,
+              targetSpan: span,
+              chaosParams: fault ? chaosParams : undefined,
+            });
           }}
           disabled={busy}
           className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-white shadow-xs transition hover:bg-accent-hover disabled:opacity-40"

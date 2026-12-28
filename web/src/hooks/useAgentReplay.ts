@@ -57,7 +57,7 @@ export function useAgentReplay() {
   const [arenaPromptB, setArenaPromptB] = useState<string | undefined>(undefined);
   const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
   const [geminiReady, setGeminiReady] = useState(false);
-  const [apiVersion, setApiVersion] = useState("4.6.0");
+  const [apiVersion, setApiVersion] = useState("4.7.0");
   const [filter, setFilter] = useState("");
   const [chip, setChip] = useState<FilterChip>("all");
   const [busy, setBusy] = useState(false);
@@ -372,7 +372,13 @@ export function useAgentReplay() {
     }
   };
 
-  const handleFork = async (opts: { fault: string; overrideJson: string; versionTag: string; targetSpan?: Span }) => {
+  const handleFork = async (opts: {
+    fault: string;
+    overrideJson: string;
+    versionTag: string;
+    targetSpan?: Span;
+    chaosParams?: Record<string, unknown>;
+  }) => {
     const forkSpan = opts.targetSpan || selectedSpan;
     if (!detail || !forkSpan) return;
     let overrides: Record<string, unknown> = {};
@@ -387,7 +393,18 @@ export function useAgentReplay() {
     setBusy(true);
     setError(null);
     try {
-      const chaosRules = opts.fault ? [{ target_name: forkSpan.name, target_type: forkSpan.span_type, fault: opts.fault }] : [];
+      const chaosRules = opts.fault
+        ? [
+            {
+              target_name: forkSpan.name,
+              target_type: forkSpan.span_type,
+              fault: opts.fault,
+              ...(opts.chaosParams && Object.keys(opts.chaosParams).length > 0
+                ? { params: opts.chaosParams }
+                : {}),
+            },
+          ]
+        : [];
       const isLiveResearch = detail.trace.agent_name === "live_research_agent";
       const created = isLiveResearch
         ? await api.playgroundFork({
