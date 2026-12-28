@@ -7,7 +7,19 @@ from typing import Callable, TypeVar
 
 T = TypeVar("T")
 
-_RETRYABLE_MARKERS = ("429", "503", "504", "rate", "quota", "timeout", "temporarily unavailable", "connection")
+_RETRYABLE_MARKERS = (
+    "429",
+    "503",
+    "504",
+    "rate limit",
+    "rate_limit",
+    "ratelimit",
+    "too many requests",
+    "quota",
+    "timeout",
+    "temporarily unavailable",
+    "connection",
+)
 
 
 def call_with_backoff(

@@ -513,7 +513,7 @@ class TraceStore:
                     cassette.name,
                     cassette.source_trace_id,
                     cassette.agent_name,
-                    self._dumps([f.model_dump() for f in cassette.fixtures]),
+                    self._dumps(scrub_data([f.model_dump() for f in cassette.fixtures])),
                     self._dumps([r.model_dump() for r in cassette.chaos_rules]),
                     cassette.created_at,
                 ),
@@ -602,7 +602,7 @@ class TraceStore:
                     cassette.name,
                     tr.id,
                     cassette.agent_name,
-                    self._dumps([f.model_dump() for f in cassette.fixtures]),
+                    self._dumps(scrub_data([f.model_dump() for f in cassette.fixtures])),
                     self._dumps([r.model_dump() for r in cassette.chaos_rules]),
                     cassette.created_at,
                 ),
@@ -711,7 +711,7 @@ class TraceStore:
         with self._lock, self._conn:
             self._conn.execute(
                 "INSERT OR REPLACE INTO judge_cache (cache_key, verdict_json, created_at) VALUES (?, ?, ?)",
-                (cache_key, self._dumps(verdict), created_at),
+                (cache_key, self._dumps(scrub_data(verdict)), created_at),
             )
 
     def save_judge_feedback(self, fb: JudgeFeedback) -> JudgeFeedback:

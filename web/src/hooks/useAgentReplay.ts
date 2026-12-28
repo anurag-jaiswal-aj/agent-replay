@@ -57,7 +57,7 @@ export function useAgentReplay() {
   const [arenaPromptB, setArenaPromptB] = useState<string | undefined>(undefined);
   const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
   const [geminiReady, setGeminiReady] = useState(false);
-  const [apiVersion, setApiVersion] = useState("4.7.0");
+  const [apiVersion, setApiVersion] = useState("4.7.1");
   const [filter, setFilter] = useState("");
   const [chip, setChip] = useState<FilterChip>("all");
   const [busy, setBusy] = useState(false);

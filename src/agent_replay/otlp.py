@@ -15,7 +15,9 @@ from .scrubber import canonical_hash, scrub_data
 from .store import TraceStore
 
 
-def _decode_otlp_value(val_obj: Any) -> Any:
+def _decode_otlp_value(val_obj: Any, _depth: int = 0) -> Any:
+    if _depth > 32:
+        raise ValueError("OTLP value nesting depth exceeded")
     if not isinstance(val_obj, dict):
         return val_obj
     if "stringValue" in val_obj:
@@ -29,15 +31,17 @@ def _decode_otlp_value(val_obj: Any) -> Any:
     if "kvlistValue" in val_obj:
         kv = val_obj["kvlistValue"]
         if isinstance(kv, dict) and isinstance(kv.get("values"), list):
-            return _attrs_to_dict(kv["values"])
+            return _attrs_to_dict(kv["values"], _depth + 1)
     if "arrayValue" in val_obj:
         arr = val_obj["arrayValue"]
         if isinstance(arr, dict) and isinstance(arr.get("values"), list):
-            return [_decode_otlp_value(item) for item in arr["values"]]
+            return [_decode_otlp_value(item, _depth + 1) for item in arr["values"]]
     return val_obj
 
 
-def _attrs_to_dict(attrs: Any) -> dict[str, Any]:
+def _attrs_to_dict(attrs: Any, _depth: int = 0) -> dict[str, Any]:
+    if _depth > 32:
+        raise ValueError("OTLP attribute nesting depth exceeded")
     if attrs is None:
         return {}
     if not isinstance(attrs, list):
@@ -49,8 +53,23 @@ def _attrs_to_dict(attrs: Any) -> dict[str, Any]:
         key = item.get("key")
         if not key:
             continue
-        out[str(key)] = _decode_otlp_value(item.get("value") or {})
+        out[str(key)] = _decode_otlp_value(item.get("value") or {}, _depth + 1)
     return out
+
+
+def _scrub_otlp_events(raw_events: Any) -> Any:
+    if not isinstance(raw_events, list):
+        return scrub_data(raw_events)
+    cleaned: list[Any] = []
+    for ev in raw_events:
+        if not isinstance(ev, dict):
+            cleaned.append(scrub_data(ev))
+            continue
+        ev_copy = {k: v for k, v in ev.items() if k != "attributes"}
+        if "attributes" in ev:
+            ev_copy["attributes"] = _attrs_to_dict(ev["attributes"])
+        cleaned.append(scrub_data(ev_copy))
+    return cleaned
 
 
 def _infer_span_type(name: str, attrs: dict[str, Any]) -> SpanType:
@@ -173,7 +192,7 @@ def ingest_otlp_json(store: TraceStore, payload: dict[str, Any]) -> list[TraceDe
                 name=name,
                 args_hash=canonical_hash(name, attrs),
                 input_data=clean_attrs,
-                output_data=scrub_data({"events": rs.get("events")}) if rs.get("events") else None,
+                output_data={"events": _scrub_otlp_events(rs.get("events"))} if rs.get("events") else None,
                 error=str(status_obj.get("message") or "OTLP error") if is_err else None,
                 status="error" if is_err else "ok",
                 latency_ms=latency_ms,

@@ -51,7 +51,12 @@ def _extract_hostname(host_header: str) -> str:
         return ""
     if h.startswith("["):
         end = h.find("]")
-        return h[: end + 1] if end != -1 else h
+        if end == -1:
+            return h
+        rest = h[end + 1 :]
+        if rest and not (rest.startswith(":") and rest[1:].isdigit()):
+            return h
+        return h[: end + 1]
     if h.count(":") == 1:
         return h.split(":", 1)[0].strip()
     return h

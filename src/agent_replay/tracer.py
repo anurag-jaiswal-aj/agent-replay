@@ -244,7 +244,10 @@ class ReplayContext:
             if cand is not None:
                 # 1. Explicit override wins even on fork targets & container spans!
                 if self._has_override(cand, name):
-                    self._consume_subtree(cand.id)
+                    if not is_context_span:
+                        self._consume_subtree(cand.id)
+                    else:
+                        self._consume(cand)
                     if self._fork_active:
                         self._fork_reached = True
                     return "override", cand
@@ -381,11 +384,12 @@ class _ActiveRun:
             return val
 
     def next_call_path(self, parent_path: str, span_name: str) -> str:
+        safe_name = span_name.replace("%", "%25").replace("/", "%2F")
         with self._lock:
             bucket = self._child_counts.setdefault(parent_path, {})
-            idx = bucket.get(span_name, 0)
-            bucket[span_name] = idx + 1
-        return f"{parent_path}/{span_name}#{idx}" if parent_path else f"{span_name}#{idx}"
+            idx = bucket.get(safe_name, 0)
+            bucket[safe_name] = idx + 1
+        return f"{parent_path}/{safe_name}#{idx}" if parent_path else f"{safe_name}#{idx}"
 
     def offset_ns(self) -> int:
         return time.perf_counter_ns() - self._t0_ns

@@ -6,6 +6,7 @@ import decimal
 import enum
 import hashlib
 import hmac
+import inspect
 import json
 import os
 import re
@@ -201,6 +202,13 @@ def _scrub_impl(value: Any, _depth: int, _seen: set[int]) -> tuple[Any, bool]:
         decoded = value.decode("utf-8", errors="ignore")
         if scrub_text(decoded) != decoded:
             return "[REDACTED_BYTES]", True
+        if decoded:
+            try:
+                parsed = json.loads(decoded)
+            except Exception:
+                parsed = None
+            if parsed is not None and _scrub_impl(parsed, _depth + 1, _seen)[1]:
+                return "[REDACTED_BYTES]", True
         return scrub_text(repr(value)), False
 
     vid = id(value)
@@ -307,6 +315,11 @@ def normalize_for_hash(
         return {"__ar_decimal__": str(value)}
     if isinstance(value, type):
         return {"__ar_cls__": f"{value.__module__}.{value.__qualname__}"}
+    if inspect.ismethod(value) and not hasattr(value, "__replay_key__"):
+        return {
+            "__ar_method__": f"{getattr(value, '__module__', '')}.{value.__qualname__}",
+            "self": normalize_for_hash(value.__self__, drop, _depth + 1, seen, strict_objects=strict_objects),
+        }
     if callable(value) and not hasattr(value, "__replay_key__") and hasattr(value, "__qualname__"):
         return {"__ar_fn__": f"{getattr(value, '__module__', '')}.{value.__qualname__}"}
 

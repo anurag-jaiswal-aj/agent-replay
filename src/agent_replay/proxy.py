@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import shlex
 import sys
 import time
@@ -506,11 +507,12 @@ def create_http_proxy_app(
                     return Response(content=json.dumps({"error": err_msg}), status_code=500, media_type="application/json")
                 pending_post_rules.append(rule.model_copy(update={"occurrence": None, "probability": 1.0}))
 
-        # Strip hop-by-hop headers and NEVER leak proxy auth tokens (`authorization`, `x-api-key`) to upstream.
+        # Strip hop-by-hop headers; strip proxy auth headers only when proxy auth token is enabled.
+        strip_headers = {"host", "content-length"}
+        if os.environ.get("AGENT_REPLAY_API_TOKEN", "").strip():
+            strip_headers.update({"authorization", "x-api-key"})
         fwd_headers = {
-            k: v
-            for k, v in request.headers.items()
-            if k.lower() not in ("host", "content-length", "authorization", "x-api-key")
+            k: v for k, v in request.headers.items() if k.lower() not in strip_headers
         }
         url = f"{target_base_url.rstrip('/')}/{full_path}"
         if request.url.query:

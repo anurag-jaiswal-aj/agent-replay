@@ -11,6 +11,9 @@ concurrency:
   group: eval-gate-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   eval-gate:
     runs-on: ubuntu-latest
@@ -22,7 +25,7 @@ jobs:
           python-version: "3.13"
 
       - name: Install AgentReplay
-        run: uv sync --extra dev --extra gemini
+        run: uv sync --frozen --extra dev --extra gemini
 
       - name: Run unit and API tests
         run: uv run pytest -q
@@ -32,7 +35,6 @@ jobs:
 
       - name: Execute real agent scenarios (strict replay + chaos) and grade results
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           AGENT_REPLAY_DB: .agentreplay/ci.db
         run: |
           rm -f "$AGENT_REPLAY_DB"

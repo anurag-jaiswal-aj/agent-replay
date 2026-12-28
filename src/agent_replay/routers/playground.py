@@ -187,9 +187,11 @@ async def playground_live_fork(body: PlaygroundForkRequest) -> dict[str, Any]:
         fork_seq = target.seq
 
     injector = ChaosInjector(body.chaos_rules) if body.chaos_rules else None
+    # Live playground forks intentionally allow prompt/model edits on the root container while
+    # replaying upstream tool outputs by step name (matching `playground_arena`).
     replay = ReplayContext(
         fixtures=base.spans,
-        mode="strict_hash",
+        mode="step_index",
         fork_from_seq=fork_seq,
         fork_from_span_id=body.fork_from_span_id,
         span_overrides=body.span_overrides,
@@ -275,8 +277,8 @@ async def playground_arena(body: PromptArenaRequest) -> dict[str, Any]:
         _run_variant(body.label_b, body.prompt_b, body.model_b, "B"),
     )
 
-    judge_a = run_judge(store, base, var_a, body.rubric, DEFAULT_MODEL, 1.0, 1.0)
-    judge_b = run_judge(store, base, var_b, body.rubric, DEFAULT_MODEL, 1.0, 1.0)
+    judge_a = await asyncio.to_thread(run_judge, store, base, var_a, body.rubric, DEFAULT_MODEL, 1.0, 1.0)
+    judge_b = await asyncio.to_thread(run_judge, store, base, var_b, body.rubric, DEFAULT_MODEL, 1.0, 1.0)
     winner = "tie" if abs(judge_b.score - judge_a.score) < 0.02 else ("B" if judge_b.score > judge_a.score else "A")
     tokens_a = var_a.trace.total_tokens_in + var_a.trace.total_tokens_out
     tokens_b = var_b.trace.total_tokens_in + var_b.trace.total_tokens_out

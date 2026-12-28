@@ -514,8 +514,9 @@ def run_eval_suite(
             )
             continue
 
+        baseline_requested = bool(case.baseline_trace_id or case.baseline_tag)
         edit_dist: int | None = None
-        traj_score = 1.0
+        traj_score = 0.0 if (baseline_requested and not baseline) else 1.0
         if baseline and candidate.trace.id != baseline.trace.id:
             diff = diff_traces(store, baseline.trace.id, candidate.trace.id)
             edit_dist = diff.dag_edit_distance
@@ -524,7 +525,6 @@ def run_eval_suite(
             edit_dist = 0
             traj_score = 1.0
 
-        baseline_requested = bool(case.baseline_trace_id or case.baseline_tag)
         assertions = [
             evaluate_rule(r, candidate, edit_dist, baseline_requested=baseline_requested)
             for r in case.rules

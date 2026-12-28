@@ -13,7 +13,7 @@ from datetime import date, datetime
 from typing import Any
 
 from .exceptions import RecordedException, UnreplayableValueError
-from .scrubber import SENSITIVE_KEY_PATTERN, scrub_text
+from .scrubber import SENSITIVE_KEY_PATTERN, scrub_text, scrub_with_flag
 
 _LOCAL_TYPES: "weakref.WeakValueDictionary[tuple[str, str], type]" = weakref.WeakValueDictionary()
 
@@ -42,18 +42,34 @@ def _resolve_type(module_name: str, qualname: str) -> type | None:
     return obj if isinstance(obj, type) else None
 
 
-def _is_plain_json(value: Any) -> bool:
+def _is_plain_json(value: Any, _seen: set[int] | None = None) -> bool:
     # Enum subclasses (StrEnum, IntEnum) are NOT plain JSON — preserve their Enum class!
     if isinstance(value, enum.Enum):
         return False
     if value is None or isinstance(value, (bool, int, float, str)):
         return True
     if type(value) is list:
-        return all(_is_plain_json(item) for item in value)
+        seen = _seen if _seen is not None else set()
+        vid = id(value)
+        if vid in seen:
+            return False
+        seen.add(vid)
+        try:
+            return all(_is_plain_json(item, seen) for item in value)
+        finally:
+            seen.discard(vid)
     if type(value) is dict:
         if "__ar__" in value:
             return False
-        return all(type(k) is str and _is_plain_json(v) for k, v in value.items())
+        seen = _seen if _seen is not None else set()
+        vid = id(value)
+        if vid in seen:
+            return False
+        seen.add(vid)
+        try:
+            return all(type(k) is str and _is_plain_json(v, seen) for k, v in value.items())
+        finally:
+            seen.discard(vid)
     return False
 
 
@@ -68,7 +84,15 @@ def _is_pydantic_model(value: Any) -> bool:
 
 def _bytes_contain_secret(raw: bytes) -> bool:
     decoded = raw.decode("utf-8", errors="ignore")
-    return bool(decoded) and scrub_text(decoded) != decoded
+    if not decoded:
+        return False
+    if scrub_text(decoded) != decoded:
+        return True
+    try:
+        parsed = json.loads(decoded)
+    except Exception:
+        return False
+    return scrub_with_flag(parsed)[1]
 
 
 def encode_replay_value(value: Any) -> tuple[Any | None, str | None, bool]:

@@ -329,9 +329,10 @@ export default function HomePage() {
                     </button>
                     <button
                       onClick={() => ar.handleDeleteTrace(ar.detail!.trace.id)}
+                      disabled={ar.busy}
                       title="Delete trace"
                       aria-label="Delete trace"
-                      className="inline-flex items-center rounded border border-line bg-surface p-1 text-ink-subtle hover:border-err-line hover:bg-err-soft hover:text-err"
+                      className="inline-flex items-center rounded border border-line bg-surface p-1 text-ink-subtle hover:border-err-line hover:bg-err-soft hover:text-err disabled:opacity-40"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
