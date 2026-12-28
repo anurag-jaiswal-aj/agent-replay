@@ -514,7 +514,7 @@ class TraceStore:
                     cassette.source_trace_id,
                     cassette.agent_name,
                     self._dumps(scrub_data([f.model_dump() for f in cassette.fixtures])),
-                    self._dumps([r.model_dump() for r in cassette.chaos_rules]),
+                    self._dumps(scrub_data([r.model_dump() for r in cassette.chaos_rules])),
                     cassette.created_at,
                 ),
             )
@@ -603,7 +603,7 @@ class TraceStore:
                     tr.id,
                     cassette.agent_name,
                     self._dumps(scrub_data([f.model_dump() for f in cassette.fixtures])),
-                    self._dumps([r.model_dump() for r in cassette.chaos_rules]),
+                    self._dumps(scrub_data([r.model_dump() for r in cassette.chaos_rules])),
                     cassette.created_at,
                 ),
             )

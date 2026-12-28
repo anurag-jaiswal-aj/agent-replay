@@ -16,9 +16,10 @@ from urllib.parse import quote
 
 import httpx
 
+from ._version import __version__
 from .tracer import trace
 
-USER_AGENT = "AgentReplay-LiveAgent/4.7.1 (https://github.com/anurag-jaiswal-aj/agent-replay)"
+USER_AGENT = f"AgentReplay-LiveAgent/{__version__} (https://github.com/anurag-jaiswal-aj/agent-replay)"
 
 _SAFE_OPS: dict[type[ast.operator], Any] = {
     ast.Add: operator.add,

@@ -972,8 +972,42 @@ def _is_sse_response(response: httpx.Response) -> bool:
     return ctype.startswith("text/event-stream")
 
 
+def _save_stream_response(
+    run: Any,
+    sp: Span,
+    response: httpx.Response,
+    buf: bytearray,
+    t0: float,
+    *,
+    completed: bool,
+    truncated: bool,
+    compressed: bool,
+) -> None:
+    if compressed:
+        sp.metadata["stream_compressed"] = True
+        sp.metadata["unreplayable_type"] = "CompressedSSEStream"
+        _save_httpx_response(run, sp, response, b"", t0)
+        sp.status = "error"
+        sp.error = "SSE stream used non-identity content-encoding; body not captured"
+        run.store.save_span(sp)
+        return
+    if truncated:
+        sp.metadata["stream_truncated"] = True
+    if not completed:
+        sp.metadata["stream_incomplete"] = True
+    _save_httpx_response(run, sp, response, bytes(buf), t0)
+    if truncated or not completed:
+        sp.status = "error"
+        sp.error = (
+            "SSE stream exceeded 10MB capture limit"
+            if truncated
+            else "SSE stream closed before completion"
+        )
+        run.store.save_span(sp)
+
+
 class _RecordingSyncStream(httpx.SyncByteStream):
-    """Stream SSE bytes straight through while recording them for cassette replay."""
+    """Stream SSE bytes straight through while recording them safely for replay."""
 
     def __init__(self, inner: httpx.SyncByteStream, run: Any, sp: Span, response: httpx.Response, t0: float) -> None:
         self._inner = inner
@@ -983,22 +1017,55 @@ class _RecordingSyncStream(httpx.SyncByteStream):
         self._t0 = t0
         self._buf = bytearray()
         self._saved = False
+        self._completed = False
+        self._truncated = False
+        enc = response.headers.get("content-encoding", "").strip().lower()
+        self._compressed = enc not in ("", "identity")
 
     def _finalize(self) -> None:
         if not self._saved:
             self._saved = True
-            _save_httpx_response(self._run, self._sp, self._response, bytes(self._buf), self._t0)
+            _save_stream_response(
+                self._run,
+                self._sp,
+                self._response,
+                self._buf,
+                self._t0,
+                completed=self._completed,
+                truncated=self._truncated,
+                compressed=self._compressed,
+            )
 
     def __iter__(self):
         try:
             for chunk in self._inner:
-                if len(self._buf) < _MAX_STREAM_CAPTURE_BYTES:
-                    self._buf.extend(chunk[: _MAX_STREAM_CAPTURE_BYTES - len(self._buf)])
+                if not self._compressed:
+                    rem = _MAX_STREAM_CAPTURE_BYTES - len(self._buf)
+                    if rem <= 0:
+                        self._truncated = True
+                    elif len(chunk) > rem:
+                        self._buf.extend(chunk[:rem])
+                        self._truncated = True
+                    else:
+                        self._buf.extend(chunk)
                 yield chunk
-        except Exception as exc:
+            self._completed = True
+        except BaseException as exc:
             if not self._saved:
                 self._saved = True
-                _record_adapter_error(self._run, self._sp, exc, self._t0)
+                if isinstance(exc, (GeneratorExit, KeyboardInterrupt)):
+                    _save_stream_response(
+                        self._run,
+                        self._sp,
+                        self._response,
+                        self._buf,
+                        self._t0,
+                        completed=False,
+                        truncated=self._truncated,
+                        compressed=self._compressed,
+                    )
+                else:
+                    _record_adapter_error(self._run, self._sp, exc, self._t0)
             raise
         finally:
             self._finalize()
@@ -1011,7 +1078,7 @@ class _RecordingSyncStream(httpx.SyncByteStream):
 
 
 class _RecordingAsyncStream(httpx.AsyncByteStream):
-    """Async SSE pass-through stream that records chunks on completion or close."""
+    """Async SSE pass-through stream that records completion/truncation faithfully."""
 
     def __init__(self, inner: httpx.AsyncByteStream, run: Any, sp: Span, response: httpx.Response, t0: float) -> None:
         self._inner = inner
@@ -1021,22 +1088,55 @@ class _RecordingAsyncStream(httpx.AsyncByteStream):
         self._t0 = t0
         self._buf = bytearray()
         self._saved = False
+        self._completed = False
+        self._truncated = False
+        enc = response.headers.get("content-encoding", "").strip().lower()
+        self._compressed = enc not in ("", "identity")
 
     def _finalize(self) -> None:
         if not self._saved:
             self._saved = True
-            _save_httpx_response(self._run, self._sp, self._response, bytes(self._buf), self._t0)
+            _save_stream_response(
+                self._run,
+                self._sp,
+                self._response,
+                self._buf,
+                self._t0,
+                completed=self._completed,
+                truncated=self._truncated,
+                compressed=self._compressed,
+            )
 
     async def __aiter__(self):
         try:
             async for chunk in self._inner:
-                if len(self._buf) < _MAX_STREAM_CAPTURE_BYTES:
-                    self._buf.extend(chunk[: _MAX_STREAM_CAPTURE_BYTES - len(self._buf)])
+                if not self._compressed:
+                    rem = _MAX_STREAM_CAPTURE_BYTES - len(self._buf)
+                    if rem <= 0:
+                        self._truncated = True
+                    elif len(chunk) > rem:
+                        self._buf.extend(chunk[:rem])
+                        self._truncated = True
+                    else:
+                        self._buf.extend(chunk)
                 yield chunk
-        except Exception as exc:
+            self._completed = True
+        except BaseException as exc:
             if not self._saved:
                 self._saved = True
-                _record_adapter_error(self._run, self._sp, exc, self._t0)
+                if isinstance(exc, (GeneratorExit, KeyboardInterrupt)):
+                    _save_stream_response(
+                        self._run,
+                        self._sp,
+                        self._response,
+                        self._buf,
+                        self._t0,
+                        completed=False,
+                        truncated=self._truncated,
+                        compressed=self._compressed,
+                    )
+                else:
+                    _record_adapter_error(self._run, self._sp, exc, self._t0)
             raise
         finally:
             self._finalize()

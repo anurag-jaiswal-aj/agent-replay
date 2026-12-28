@@ -101,7 +101,7 @@ def build_http_proxy_app(
                     return Response(content=json.dumps({"error": err_msg}), status_code=500, media_type="application/json")
                 pending_post_rules.append(rule.model_copy(update={"occurrence": None, "probability": 1.0}))
 
-        strip_headers = {"host", "content-length"}
+        strip_headers = {"host", "content-length"} | _HOP_BY_HOP_HEADERS
         if os.environ.get("AGENT_REPLAY_API_TOKEN", "").strip():
             strip_headers.update({"authorization", "x-api-key"})
         fwd_headers = {k: v for k, v in request.headers.items() if k.lower() not in strip_headers}
@@ -149,12 +149,18 @@ def build_http_proxy_app(
         if isinstance(resp_json, dict):
             usage = resp_json.get("usageMetadata") or resp_json.get("usage") or {}
             if isinstance(usage, dict):
-                sp.tokens_in = int(
-                    usage.get("promptTokenCount") or usage.get("input_tokens") or usage.get("prompt_tokens") or 0
-                )
-                sp.tokens_out = int(
-                    usage.get("candidatesTokenCount") or usage.get("output_tokens") or usage.get("completion_tokens") or 0
-                )
+                try:
+                    sp.tokens_in = int(
+                        usage.get("promptTokenCount") or usage.get("input_tokens") or usage.get("prompt_tokens") or 0
+                    )
+                except (TypeError, ValueError):
+                    sp.tokens_in = 0
+                try:
+                    sp.tokens_out = int(
+                        usage.get("candidatesTokenCount") or usage.get("output_tokens") or usage.get("completion_tokens") or 0
+                    )
+                except (TypeError, ValueError):
+                    sp.tokens_out = 0
 
         sp.output_data = scrub_data(resp_json)
         sp.status = "error" if status_code >= 400 else "ok"

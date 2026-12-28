@@ -407,9 +407,16 @@ async def run_mcp_stdio_proxy(
         stderr=sys.stderr,
     )
     assert proc.stdin is not None and proc.stdout is not None
-    # Track partial replies for mixed cached+forwarded JSON-RPC batches using unordered non-null ID sets
-    # so notifications (no `id`) or out-of-order server replies never drop cached items.
-    batch_merges: dict[frozenset[Any], list[Any]] = {}
+    # Track partial replies for mixed cached+forwarded JSON-RPC batches using canonical JSON ID strings
+    # (safe for unhashable IDs, distinguishes True/1, and merges partial server replies cleanly).
+    batch_merges: list[tuple[frozenset[str], list[Any]]] = []
+
+    def _batch_id_keys(items: list[Any]) -> frozenset[str]:
+        out: set[str] = set()
+        for item in items:
+            if isinstance(item, dict) and "id" in item and item["id"] is not None:
+                out.add(json.dumps(item["id"], sort_keys=True, separators=(",", ":")))
+        return frozenset(out)
 
     async def pump_client_to_server() -> None:
         while True:
@@ -427,9 +434,11 @@ async def run_mcp_stdio_proxy(
                 continue
             fwd, immediate = session.handle_client_message(msg)
             if isinstance(msg, list) and fwd and immediate:
-                key = frozenset(item["id"] for item in fwd if isinstance(item, dict) and item.get("id") is not None)
+                key = _batch_id_keys(fwd)
                 if key:
-                    batch_merges[key] = list(immediate)
+                    if len(batch_merges) >= 64:
+                        batch_merges.pop(0)
+                    batch_merges.append((key, list(immediate)))
                 proc.stdin.write((json.dumps(fwd, ensure_ascii=False) + "\n").encode("utf-8"))
                 await proc.stdin.drain()
                 continue
@@ -453,10 +462,13 @@ async def run_mcp_stdio_proxy(
                 msg = json.loads(text)
                 msg = session.handle_server_message(msg)
                 if isinstance(msg, list):
-                    key = frozenset(item["id"] for item in msg if isinstance(item, dict) and item.get("id") is not None)
-                    cached = batch_merges.pop(key, None)
-                    if cached:
-                        msg = cached + msg
+                    replied_ids = _batch_id_keys(msg)
+                    if replied_ids:
+                        for idx, (expected_ids, cached) in enumerate(batch_merges):
+                            if expected_ids & replied_ids:
+                                batch_merges.pop(idx)
+                                msg = cached + msg
+                                break
                 await write_client(msg)
             except json.JSONDecodeError:
                 async with stdout_lock:

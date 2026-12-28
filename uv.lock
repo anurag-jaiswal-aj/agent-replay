@@ -11,7 +11,7 @@ resolution-markers = [
 
 [[package]]
 name = "agentreplay-lab"
-version = "4.8.0"
+version = "4.8.1"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
